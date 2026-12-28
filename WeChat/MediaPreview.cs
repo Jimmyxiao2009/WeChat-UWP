@@ -36,6 +36,39 @@ namespace WeChat
             return cache[value] = Download(uri, token);
         }
 
+        internal async Task<byte[]> Emoji(Core.MessageCard card, CancellationToken token)
+        {
+            var url = card.Link;
+            Core.Proto.Require(url != null && url.IsDefaultPort &&
+                (url.Host.EndsWith(".qpic.cn", StringComparison.OrdinalIgnoreCase) ||
+                 url.Host.EndsWith(".weixin.qq.com", StringComparison.OrdinalIgnoreCase) ||
+                 url.Host.EndsWith(".qlogo.cn", StringComparison.OrdinalIgnoreCase)) &&
+                Core.MediaRef.Hex32(card.Primary?.Md5), "此表情没有可校验的下载地址");
+            using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                timeout.CancelAfter(TimeSpan.FromSeconds(18));
+                var uri = new UriBuilder(url) { Scheme = "https", Port = -1 }.Uri;
+                using (var response = await http.GetAsync(uri, HttpCompletionOption.ResponseHeadersRead, timeout.Token))
+                {
+                    Core.Proto.Require(response.IsSuccessStatusCode, "无法获取表情");
+                    using (var source = await response.Content.ReadAsStreamAsync())
+                    using (var output = new MemoryStream())
+                    {
+                        int count;
+                        var buffer = new byte[16384];
+                        while ((count = await source.ReadAsync(buffer, 0, buffer.Length, timeout.Token)) > 0)
+                        {
+                            Core.Proto.Require(output.Length + count <= Limit * 4, "表情太大");
+                            output.Write(buffer, 0, count);
+                        }
+                        byte[] bytes = output.ToArray();
+                        Core.CdnChannel.Verify(bytes, card.Primary);
+                        return bytes;
+                    }
+                }
+            }
+        }
+
         private async Task<BitmapImage> Download(Uri uri, CancellationToken token)
         {
             try

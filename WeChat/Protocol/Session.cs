@@ -194,7 +194,8 @@ namespace WeChat.Protocol
             Require((ulong)result.Length == reply.Original, "Invalid reply length");
 #if DEBUG
             var fields = new Proto(result);
-            TraceLog.Write("cgi=" + op + " status=" + (op == 138 ? fields.Int32(1) : fields.Child(1).Int32(1)));
+            TraceLog.Write("cgi=" + op + " status=" + (op == 138 || op == 681 ? fields.Int32(1) :
+                fields.Child(op == 127 ? 10 : op == 128 ? 9 : 1).Int32(1)));
 #endif
             if (reply.Cookie.Length > 0 && !cookie.SequenceEqual(reply.Cookie))
             {

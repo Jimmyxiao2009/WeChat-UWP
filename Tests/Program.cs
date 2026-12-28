@@ -12,12 +12,19 @@ using WeChat.Protocol;
 using static WeChat.Protocol.Wire;
 #endif
 
-internal static class Program
+internal static partial class Program
 {
     private static int checks;
 #if WINDOWS_UWP
     private static void ProtocolChecks()
     {
+        var pcm = new short[16000];
+        for (int i = 0; i < pcm.Length; i++) pcm[i] = (short)((i * 71 % 3500) - 1750);
+        Check(VoiceCodec.ReadRecording(VoiceCodec.Wav(pcm, pcm.Length)).SequenceEqual(pcm), "recording PCM format");
+        var voice = VoiceCodec.Encode(pcm);
+        Check(VoiceCodec.Validate(voice) == 50, "one second of SILK");
+        Check(VoiceCodec.ReadRecording(VoiceCodec.Decode(voice)).Length == pcm.Length, "SILK round trip");
+        Reject<InvalidDataException>(() => VoiceCodec.Decode(voice.Take(voice.Length - 1).ToArray()));
         var state = RandomBytes(64);
         Check(!SessionVault.Exists, "new app vault");
         SessionVault.Save(state).GetAwaiter().GetResult();
@@ -293,7 +300,8 @@ internal static class Program
     {
         public string Account => "me";
         public string DeviceType => "test";
-        public byte[] CreateBaseRequest() => Proto.Empty;
+        internal byte[] Device = Proto.Empty;
+        public byte[] CreateBaseRequest() => Device;
         internal Func<int, string, byte[], byte[]> Respond;
         public Task<byte[]> ExchangeAsync(int operation, string path, byte[] request, CancellationToken token)
             => Task.FromResult(Respond(operation, path, request));
@@ -306,6 +314,15 @@ internal static class Program
         fake.Respond = (op, path, request) =>
         {
             var p = new Proto(request);
+            if (op == 182)
+            {
+                var id = p.Child(3).Text(1);
+                if (id == DemoRoom)
+                    return Ok().UInt(2, 1).Child(3, new Writer().Child(1, Sk(id)).Child(2, Sk("周末骑行小组"))
+                        .UInt(7, uint.MaxValue).UInt(8, 0x802).UInt(17, 0)).Build();
+                return Ok().UInt(2, 1).Child(3, SettingsRecord(id, 1)).Build();
+            }
+            if (op == 302) return Ok().Child(2, new Writer().Child(2, Sk("me")).Child(3, Sk("测试用户"))).Build();
             if (op != 551 || !path.EndsWith("/getchatroommemberdetail") ||
                 p.Text(2) != DemoRoom || p.UInt(3) != 0) throw new Exception("unexpected room request");
             var members = new Writer().UInt(1, 4)
@@ -513,6 +530,10 @@ internal static class Program
         Conversations();
         People();
         RoomNames().GetAwaiter().GetResult();
+        Transfers().GetAwaiter().GetResult();
+        HistoryChecks().GetAwaiter().GetResult();
+        SettingsChecks().GetAwaiter().GetResult();
+        ReplyChecks().GetAwaiter().GetResult();
         ReadState();
         Login();
         Client().GetAwaiter().GetResult();

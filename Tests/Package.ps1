@@ -30,6 +30,28 @@ foreach ($arch in 'ARM','x86') {
         if ($manifest.Identity.Name -ne 'WeChat.Dev' -or $manifest.Identity.Publisher -ne $cert.Subject -or
             $manifest.Identity.ProcessorArchitecture -ne $arch -or $manifest.Identity.Version -ne $version -or
             $manifest.Dependencies.TargetDeviceFamily.MinVersion -ne '10.0.10240.0') { throw 'Wrong package manifest' }
+        if ($manifest.Capabilities.DeviceCapability.Name -notcontains 'microphone') { throw 'Missing audio recording capability' }
+        foreach ($path in 'WeChatSilk.dll','ThirdParty/Silk-MIT.txt','ThirdParty/Silk-SDK.txt') {
+            $part = $archive.GetEntry($path)
+            if (!$part -or $part.Length -le 0) { throw "Missing SILK component $path" }
+        }
+        $silk = $archive.GetEntry('WeChatSilk.dll')
+        $binary = [IO.MemoryStream]::new()
+        $silk.Open().CopyTo($binary)
+        $bytes = $binary.ToArray()
+        $pe = [BitConverter]::ToInt32($bytes,60)
+        $machine = [BitConverter]::ToUInt16($bytes,$pe+4)
+        $expected = if ($arch -eq 'arm') { 0x1c4 } else { 0x14c }
+        if ($machine -ne $expected) { throw 'Wrong SILK architecture' }
+        $sourceDll = Join-Path $root "Native\obj\$arch\WeChatSilk.dll"
+        $binary.Position = 0
+        if ((Get-FileHash -InputStream $binary).Hash -ne (Get-FileHash -LiteralPath $sourceDll).Hash) {
+            throw 'Packaged codec is stale'
+        }
+        $binary.Dispose()
+        if ($archive.Entries.FullName -match '(?i)(^|/)(session|history)\.bin|\.pfx$|\.key$|\.p12$|\.pdb$') {
+            throw 'Unexpected private or debugging file'
+        }
         $entry = $archive.GetEntry('AppxSignature.p7x')
         $buffer = [IO.MemoryStream]::new()
         $entry.Open().CopyTo($buffer)

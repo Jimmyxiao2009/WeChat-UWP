@@ -21,7 +21,7 @@ namespace WeChat.Core
     }
 
     // One account per mailbox. All mutable state is owned by this instance.
-    public sealed class Mailbox
+    public sealed partial class Mailbox
     {
         private sealed class ThreadState
         {
@@ -33,6 +33,7 @@ namespace WeChat.Core
             internal readonly HashSet<ulong> ReceivedMarks = new HashSet<ulong>();
             private readonly Dictionary<ulong, long> arrival = new Dictionary<ulong, long>();
             internal ChatMessage Latest;
+            private uint localSequence;
 
             internal void Add(ChatMessage message, bool live)
             {
@@ -43,6 +44,7 @@ namespace WeChat.Core
                     // A server echo can complete an already acknowledged local send.
                     if (existing.Recalled || !existing.Outgoing || !message.Outgoing ||
                         existing.Sequence.HasValue || !message.Sequence.HasValue) return;
+                    message.LocalId = existing.LocalId;
                     Messages[id] = message;
                     if (Latest == existing) Latest = null;
                     else if (!Newer(message, Latest)) return;
@@ -51,6 +53,8 @@ namespace WeChat.Core
                 {
                     string notice;
                     if (Recalls.TryGetValue(id, out notice)) message = new ChatMessage(message, notice);
+                    if (message.LocalId == 0) message.LocalId = ++localSequence;
+                    else if (message.LocalId < int.MaxValue) localSequence = Math.Max(localSequence, message.LocalId);
                     Messages.Add(id, message);
                     arrival.Add(id, arrival.Count);
                     if (live && !message.Outgoing && message.Type != 10000 && message.Subtype != 62 &&
@@ -114,6 +118,8 @@ namespace WeChat.Core
             lock (gate)
             {
                 rooms[room.Id] = room;
+                savedAliases.Remove(room.Id);
+                revision++;
                 recentRooms.Remove(room.Id);
                 recentRooms.AddFirst(room.Id);
                 while (rooms.Count > 24 || (rooms.Count > 1 && rooms.Values.Sum(r => r.Members.Count) > 12000))
@@ -148,7 +154,7 @@ namespace WeChat.Core
             return null;
         }
 
-        private string MemberLabel(RoomRoster room, string sender)
+        internal string MemberLabel(RoomRoster room, string sender)
         {
             RoomMember member = null;
             if (room != null) room.Members.TryGetValue(sender, out member);
@@ -161,7 +167,7 @@ namespace WeChat.Core
             if (message.Type == 10000 || message.Sender == null) return "系统消息";
             if (message.Outgoing || message.Sender == Account) return "我";
             if (!ChatMessage.Group(message.Peer)) return PeerName(message.Sender);
-            return MemberLabel(FindRoom(message.Peer), message.Sender) ?? "群成员";
+            return MemberLabel(FindRoom(message.Peer), message.Sender) ?? SavedAlias(message.Peer, message.Sender) ?? "群成员";
         }
 
         public string PeerName(string id)
@@ -209,7 +215,7 @@ namespace WeChat.Core
             {
                 ThreadState state;
                 if (!chats.TryGetValue(peer, out state)) return new ChatMessage[0];
-                return state.Ordered().Where(m => m.Body.IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0)
+                return state.Ordered().Where(m => m.Matches(search))
                     .Skip(skip).Take(limit).ToList();
             }
         }
@@ -219,6 +225,7 @@ namespace WeChat.Core
             lock (gate)
             {
                 var state = Get(Proto.Identity(peer));
+                if (through > state.ClearThrough || state.MarkedUnread) revision++;
                 if (through >= state.ClearThrough) state.MarkedUnread = false;
                 state.ClearThrough = Math.Max(state.ClearThrough, through);
                 state.Unread.RemoveWhere(id => state.Messages[id].CreatedAt <= state.ClearThrough);
@@ -227,7 +234,7 @@ namespace WeChat.Core
 
         public void MarkUnread(string peer)
         {
-            lock (gate) Get(Proto.Identity(peer)).MarkedUnread = true;
+            lock (gate) { Get(Proto.Identity(peer)).MarkedUnread = true; revision++; }
         }
 
         private void ApplyRead(ReadControl control)
@@ -249,17 +256,23 @@ namespace WeChat.Core
         {
             if (!receipt.Accepted) return;
             lock (gate)
+            {
                 Get(message.Destination).Add(new ChatMessage(Account, message, receipt.ServerId.Value), false);
+                revision++;
+            }
         }
 
         internal void UpdateContact(Contact patch)
         {
-            lock (gate) contacts[patch.Id] = new Contact(patch, FindContact(patch.Id));
+            lock (gate) { contacts[patch.Id] = new Contact(patch, FindContact(patch.Id)); revision++; }
         }
 
         // Parse every command before mutating state. A malformed command leaves the
         // previous cursor and all chats intact. Unknown controls stay available for replay.
         public SyncPage Apply(byte[] response, byte[] expectedCursor, bool live = true, bool deferInvalid = false)
+            => ApplyPage(response, expectedCursor, live, deferInvalid, false);
+
+        internal SyncPage ApplyPage(byte[] response, byte[] expectedCursor, bool live, bool deferInvalid, bool replay)
         {
             var page = new SyncPage(response, expectedCursor);
             var updates = new List<Action>();
@@ -268,6 +281,8 @@ namespace WeChat.Core
             {
                 try
                 {
+                    // Historical contacts and read markers must not override the current account state.
+                    if (replay && cmd.Id != 5) continue;
                     switch (cmd.Id)
                     {
                         case 2: case 17:
@@ -276,13 +291,14 @@ namespace WeChat.Core
                             break;
                         case 4:
                             var id = Contact.DeletedId(new Proto(cmd.Payload));
-                            updates.Add(() => { contacts.Remove(id); ForgetRoom(id); });
+                            updates.Add(() => { contacts.Remove(id); savedAliases.Remove(id); ForgetRoom(id); });
                             break;
                         case 5:
                             var raw = new Proto(cmd.Payload);
                             int type = raw.Int32(4);
                             if (type == 51)
                             {
+                                if (replay) continue;
                                 var control = ReadControl.TryParse(raw, Account);
                                 if (control != null) updates.Add(() => ApplyRead(control));
                                 else deferred.Add(cmd);
@@ -291,7 +307,7 @@ namespace WeChat.Core
                             switch (type)
                             {
                                 case 1: case 3: case 34: case 42: case 43: case 47: case 48:
-                                case 49: case 66: case 67: case 10000: case 10002: break;
+                                case 49: case 50: case 64: case 66: case 67: case 10000: case 10002: break;
                                 default: deferred.Add(cmd); continue;
                             }
                             var message = new ChatMessage(raw, Account);
@@ -321,14 +337,23 @@ namespace WeChat.Core
             }
             lock (gate)
             {
-                if (!cursor.SequenceEqual(expectedCursor)) throw new InvalidOperationException("Stale sync page");
-                int bytes = deferred.Sum(c => c.Payload.Length);
-                Proto.Require(pendingBytes + bytes <= Proto.MaxBytes && pending.Count + deferred.Count <= 65536,
-                    "Pending controls full");
+                if (!replay && !cursor.SequenceEqual(expectedCursor)) throw new InvalidOperationException("Stale sync page");
                 foreach (var update in updates) update();
                 page.Deferred = deferred.Count;
+                if (replay)
+                {
+                    if (updates.Count > 0) revision++;
+                    return page;
+                }
+                // A running client must not freeze after many unknown controls. Keep
+                // a bounded in-memory diagnostic window without persisting payloads.
                 pending.AddRange(deferred);
-                pendingBytes += bytes;
+                pendingBytes += deferred.Sum(c => c.Payload.Length);
+                int expired = 0;
+                while (pendingBytes > Proto.MaxBytes || pending.Count - expired > 65536)
+                    pendingBytes -= pending[expired++].Payload.Length;
+                if (expired > 0) pending.RemoveRange(0, expired);
+                if (updates.Count != 0 || !cursor.SequenceEqual(page.Cursor)) revision++;
                 cursor = (byte[])page.Cursor.Clone();
             }
             return page;

@@ -1,9 +1,12 @@
 # Activate the registered developer package with a diagnostic argument only.
+param([switch]$Chat)
 $ErrorActionPreference = 'Stop'
 $package = Get-AppxPackage -Name 'WeChat.Dev'
 if (!$package -or $package.Publisher -ne 'CN=WeChatDev') { throw 'Missing WeChat.Dev developer package' }
 $family = $package.PackageFamilyName
-$report = Join-Path $env:LOCALAPPDATA "Packages\$family\LocalState\network-check.txt"
+$file = if ($Chat) { 'TempState\chat-check.txt' } else { 'LocalState\network-check.txt' }
+if ($Chat -and !$package.IsDevelopmentMode) { throw 'Chat diagnostics require a registered development package' }
+$report = Join-Path $env:LOCALAPPDATA "Packages\$family\$file"
 if (-not ('WeChatAppLauncher' -as [type])) {
     Add-Type -TypeDefinition @'
 using System;
@@ -16,29 +19,34 @@ interface IApplicationActivationManager
 }
 public static class WeChatAppLauncher
 {
-    public static uint Check(string appId)
+    public static uint Check(string appId, bool chat)
     {
         var cls = Type.GetTypeFromCLSID(new Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C"));
         var manager = (IApplicationActivationManager)Activator.CreateInstance(cls);
         uint processId;
-        Marshal.ThrowExceptionForHR(manager.ActivateApplication(appId, "check-network", 0, out processId));
+        Marshal.ThrowExceptionForHR(manager.ActivateApplication(appId, chat ? "check-chat" : "check-network", 0, out processId));
         return processId;
     }
 }
 '@
 }
 $start = [DateTime]::UtcNow
-$appProcess = [WeChatAppLauncher]::Check("$family!App")
+$appProcess = [WeChatAppLauncher]::Check("$family!App", $Chat.IsPresent)
 Write-Output "Network check in $family (PID $appProcess)"
 do {
     Start-Sleep -Milliseconds 250
     if ((Test-Path -LiteralPath $report) -and (Get-Item -LiteralPath $report).LastWriteTimeUtc -ge $start) {
         $lines = @(Get-Content -LiteralPath $report -Encoding UTF8)
-        if ($lines.Count -ge 3) {
+        if ($Chat -and $lines[-1] -eq "complete") {
+            $lines
+            if ($lines -notcontains "sync=ok") { throw "Chat synchronization unconfirmed" }
+            return
+        }
+        if (!$Chat -and $lines.Count -ge 3) {
             $lines
             if ($lines -match ' ERROR ') { throw 'Network check failed' }
             return
         }
     }
-} while ([DateTime]::UtcNow -lt $start.AddSeconds(25))
+} while ([DateTime]::UtcNow -lt $start.AddSeconds(210))
 throw 'No fresh report from the developer package'

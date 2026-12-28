@@ -49,8 +49,7 @@ namespace WeChat.Core
             Proto.Require(list.UInt(1) == (ulong)commands.Count, "Sync count mismatch");
             Commands = commands.AsReadOnly();
             Cursor = Merge(previous, incoming, Code == -2006);
-            var sent = previous.Length == 0 ? new byte[] { 0 } : previous;
-            More = (Flags & 7) != 0 && !incoming.SequenceEqual(sent);
+            More = (Flags & 7) != 0 && !Cursor.SequenceEqual(previous);
         }
 
         private static IEnumerable<KeyValuePair<uint, uint>> Entries(byte[] cursor)

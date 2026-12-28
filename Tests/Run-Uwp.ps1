@@ -11,19 +11,22 @@ $identity = 'WeChat.LocalTests.' + [guid]::NewGuid().ToString('N').Substring(0, 
 $makeappx = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin\10.0.15063.0\x64\makeappx.exe'
 New-Item -ItemType Directory -Path $project | Out-Null
 Copy-Item -LiteralPath (Join-Path $root 'ThirdParty') -Destination $work -Recurse
-foreach ($file in 'Assets','Core','Protocol','Properties','App.xaml','App.xaml.cs','MainPage.xaml','MainPage.xaml.cs','ServerConnection.cs','MediaPreview.cs','Package.appxmanifest','WeChat.csproj') {
+New-Item -ItemType Directory -Path "$work\Native" | Out-Null
+Copy-Item -LiteralPath "$root\Native\bridge.c","$root\Native\Build.ps1" -Destination "$work\Native"
+foreach ($file in 'Assets','Core','Features','Protocol','Properties','App.xaml','App.xaml.cs','MainPage.xaml','MainPage.xaml.cs','ServerConnection.cs','MediaPreview.cs','Package.appxmanifest','WeChat.csproj') {
     Copy-Item -LiteralPath (Join-Path $root "WeChat\$file") -Destination $project -Recurse
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Program.cs') -Destination $project
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'UiChecks.cs') -Destination $project
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'FeatureChecks.cs') -Destination $project
 $manifest = Join-Path $project 'Package.appxmanifest'
 $xml = (Get-Content -LiteralPath $manifest -Raw -Encoding UTF8).Replace('Name="WeChat.Dev"', ('Name="' + $identity + '"'))
 $xml = $xml.Replace('e2fa74d6-d762-4b06-a90f-c6638cf995a9', [guid]::NewGuid().ToString())
 $xml = $xml.Replace('DisplayName="WeChat"', 'DisplayName="WeChat Local Tests"')
 Set-Content -LiteralPath $manifest -Value $xml -Encoding UTF8
 $csproj = Join-Path $project 'WeChat.csproj'
-$xml = (Get-Content -LiteralPath $csproj -Raw -Encoding UTF8).Replace('<Compile Include="Core\Proto.cs" />',
-    '<Compile Include="Core\Proto.cs" /><Compile Include="Program.cs" /><Compile Include="UiChecks.cs" />')
+$xml = (Get-Content -LiteralPath $csproj -Raw -Encoding UTF8).Replace('<Compile Include="Core\*.cs" />',
+    '<Compile Include="Core\*.cs" /><Compile Include="Program.cs" /><Compile Include="UiChecks.cs" /><Compile Include="FeatureChecks.cs" />')
 Set-Content -LiteralPath $csproj -Value $xml -Encoding UTF8
 # Launch the original App and page, then run the shared suite off the UI thread.
 $code = Join-Path $project 'MainPage.xaml.cs'
@@ -73,7 +76,7 @@ try {
         }
     } while ([DateTime]::UtcNow -lt $until)
     if (!$result) { throw "No UWP result from $identity" }
-    foreach ($name in 'inbox','room') {
+    foreach ($name in 'inbox','room','profile','members','search','jump','cards','file','picture','photo','voice','me','fold') {
         $sample = Join-Path (Split-Path -Parent $report) "$name.png"
         if (Test-Path -LiteralPath $sample) { Copy-Item -LiteralPath $sample -Destination "$work\$name.png" }
     }

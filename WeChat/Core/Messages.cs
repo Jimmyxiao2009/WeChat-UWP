@@ -7,19 +7,21 @@ using System.Xml.Linq;
 
 namespace WeChat.Core
 {
-    public sealed class ChatMessage
+    public sealed partial class ChatMessage
     {
         public string Peer { get; }
         public string Sender { get; }
         public bool Outgoing { get; }
         public ulong ServerId { get; }
+        internal uint LocalId { get; set; }
         public uint? Sequence { get; }
         public uint CreatedAt { get; }
         public int Type { get; }
-        public int Subtype { get; }
+        public int Subtype { get; private set; }
         public string Body { get; }
-        public string Preview { get; }
-        public string Description { get; }
+        public string Preview { get; private set; }
+        public string Description { get; private set; }
+        public MessageCard Card { get; private set; }
         public bool Recalled { get; }
         public byte[] InlineData { get; }
         public byte[] Source { get; }
@@ -35,8 +37,9 @@ namespace WeChat.Core
             Type = (int)sent.Type;
             CreatedAt = sent.CreatedAt;
             ServerId = serverId;
+            LocalId = sent.ClientId;
             Body = sent.Content;
-            Preview = Type == 1 ? Body : "[名片]";
+            Project();
             Source = sent.Source == null ? null : Proto.Utf8.GetBytes(sent.Source);
         }
 
@@ -46,6 +49,7 @@ namespace WeChat.Core
             Sender = original.Sender;
             Outgoing = original.Outgoing;
             ServerId = original.ServerId;
+            LocalId = original.LocalId;
             Sequence = original.Sequence;
             CreatedAt = original.CreatedAt;
             Type = 10000;
@@ -88,34 +92,48 @@ namespace WeChat.Core
                 }
             }
             Body = text;
-            switch (Type)
+            Project();
+        }
+
+        internal ChatMessage(string account, string peer, ulong id, uint createdAt, int type, string body, byte[] inline = null)
+        {
+            Sender = account;
+            Peer = Proto.Identity(peer);
+            ServerId = id;
+            CreatedAt = createdAt;
+            Type = type;
+            Body = body;
+            InlineData = inline;
+            Outgoing = true;
+            Project();
+        }
+
+        private void Project()
+        {
+            if (Type == 1 || Type == 10000) { Preview = Body; return; }
+            if (Type == 49)
             {
-                case 1: case 10000: Preview = text; break;
-                case 3: Preview = "[图片]"; break;
-                case 34: Preview = "[语音]"; break;
-                case 42: case 66: case 67: Preview = "[名片]"; break;
-                case 43: Preview = "[视频]"; break;
-                case 47: Preview = "[表情]"; break;
-                case 48: Preview = "[位置]"; break;
-                case 49:
-                    var root = Xml(text, 1024 * 1024, 20000);
-                    var app = root.Name == "appmsg" ? root : Unique(root, "appmsg");
-                    int subtype;
-                    Proto.Require(int.TryParse(Unique(app, "type").Value, NumberStyles.None,
-                        CultureInfo.InvariantCulture, out subtype), "Invalid app subtype");
-                    Subtype = subtype;
-                    string title = Unique(app, "title", false)?.Value ?? "";
-                    var detail = app.Element("des")?.Value;
-                    if (subtype == 57) detail = app.Element("refermsg")?.Element("content")?.Value ?? detail;
-                    if (!string.IsNullOrWhiteSpace(detail) && !detail.TrimStart().StartsWith("<", StringComparison.Ordinal))
-                        Description = detail.Length <= 240 ? detail : detail.Substring(0, 239) + "…";
-                    if (string.IsNullOrWhiteSpace(title)) title = app.Descendants("item").FirstOrDefault()?.Element("title")?.Value ?? "[应用消息]";
-                    Preview = (subtype == 6 ? "[文件] " : subtype == 57 ? "[引用] " :
-                        subtype == 5 ? "[链接] " : subtype == 33 || subtype == 36 ? "[小程序] " :
-                        subtype == 62 ? "[拍一拍] " : "") + title;
-                    break;
-                default: Preview = "[未支持的消息]"; break;
+                var root = Xml(Body, 1024 * 1024, 20000);
+                var app = root.Name == "appmsg" ? root : Unique(root, "appmsg");
+                int subtype;
+                Proto.Require(int.TryParse(Unique(app, "type").Value.Trim(), NumberStyles.None,
+                    CultureInfo.InvariantCulture, out subtype), "Invalid app subtype");
+                Subtype = subtype;
+                Card = MessageCard.Read(Type, subtype, app);
             }
+            else if (Type == 3 || Type == 34 || Type == 42 || Type == 43 || Type == 47 || Type == 48 ||
+                Type == 66 || Type == 67)
+            {
+                XElement data = null;
+                if (Body.TrimStart().StartsWith("<", StringComparison.Ordinal))
+                {
+                    try { data = Xml(Body, 1024 * 1024, 10000); }
+                    catch (Exception e) when (e is XmlException || e is InvalidDataException) { }
+                }
+                Card = MessageCard.Read(Type, 0, data ?? new XElement("msg"));
+            }
+            Preview = Card?.Caption ?? (Type == 50 || Type == 64 ? "[通话]" : "[未支持的消息]");
+            Description = Card?.Detail;
         }
 
         internal static XElement Xml(string text, int limit, int maxNodes)

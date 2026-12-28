@@ -28,16 +28,17 @@ namespace WeChat.Core
         }
     }
 
-    public sealed class AccountClient
+    public sealed partial class AccountClient
     {
         private readonly IAccountTransport transport;
         private readonly SemaphoreSlim syncGate = new SemaphoreSlim(1, 1);
         public Mailbox Mail { get; }
 
-        public AccountClient(IAccountTransport transport)
+        public AccountClient(IAccountTransport transport, Mailbox history = null)
         {
             this.transport = transport ?? throw new ArgumentNullException(nameof(transport));
-            Mail = new Mailbox(transport.Account);
+            if (history != null && history.Account != transport.Account) throw new ArgumentException("Wrong account");
+            Mail = history ?? new Mailbox(transport.Account);
         }
 
         private async Task<byte[]> Call(int operation, string name, byte[] payload, CancellationToken token)
@@ -60,6 +61,20 @@ namespace WeChat.Core
                 var request = SyncPage.Request(previous, transport.DeviceType, scene);
                 var raw = await Call(138, "newsync", request, token).ConfigureAwait(false);
                 return Mail.Apply(raw, previous, live, deferInvalid: true);
+            }
+            finally { syncGate.Release(); }
+        }
+
+        // Read the server's available window independently. Receiving an old page
+        // cannot rewind live cursors, undo newer settings, or count old messages as new.
+        internal async Task<SyncPage> CatchUpAsync(byte[] previous, CancellationToken token)
+        {
+            await syncGate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                var request = SyncPage.Request(previous, transport.DeviceType, 7);
+                var raw = await Call(138, "newsync", request, token).ConfigureAwait(false);
+                return Mail.ApplyPage(raw, previous, false, true, true);
             }
             finally { syncGate.Release(); }
         }

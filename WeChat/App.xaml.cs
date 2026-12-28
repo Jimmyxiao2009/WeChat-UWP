@@ -9,6 +9,17 @@ namespace WeChat
         public App()
         {
             InitializeComponent();
+            Suspending += async (sender, args) =>
+            {
+                var deferral = args.SuspendingOperation.GetDeferral();
+                try
+                {
+                    var page = (Window.Current.Content as Frame)?.Content as MainPage;
+                    if (page != null) await page.BeforeSuspend();
+                }
+                finally { deferral.Complete(); }
+            };
+            Resuming += (sender, args) => ((Window.Current.Content as Frame)?.Content as MainPage)?.AfterResume();
         }
 
         protected override void OnLaunched(LaunchActivatedEventArgs args)
@@ -28,6 +39,8 @@ namespace WeChat
             Window.Current.Activate();
             if (args.Arguments == "check-network" && frame.Content is MainPage page)
                 page.CheckNetwork();
+            if (args.Arguments == "check-chat" && frame.Content is MainPage chat)
+                chat.CheckChat(true);
         }
     }
 }

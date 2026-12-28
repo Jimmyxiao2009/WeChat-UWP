@@ -64,17 +64,15 @@
       <DependentUpon>MainPage.xaml</DependentUpon>
     </Compile>
     <Compile Include="Properties\AssemblyInfo.cs" />
-    <Compile Include="Core\Proto.cs" />
-    <Compile Include="Core\Sync.cs" />
-    <Compile Include="Core\Contacts.cs" />
-    <Compile Include="Core\PeerKind.cs" />
-    <Compile Include="Core\Messages.cs" />
-    <Compile Include="Core\Moments.cs" />
-    <Compile Include="Core\Sending.cs" />
-    <Compile Include="Core\Mailbox.cs" />
-    <Compile Include="Core\AccountClient.cs" />
-    <Compile Include="Core\QrLogin.cs" />
-    <Compile Include="Core\ReadControl.cs" />
+    <Compile Include="Core\*.cs" />
+    <Compile Include="Features\*.cs" />
+    <SilkInputs Include="..\Native\bridge.c;..\Native\Build.ps1;..\ThirdParty\Silk\src\*;..\ThirdParty\Silk\interface\*;..\ThirdParty\Silk\SOURCE.json"/>
+    <Content Include="..\Native\obj\$(Platform)\WeChatSilk.dll">
+      <Link>WeChatSilk.dll</Link>
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </Content>
+    <Content Include="..\ThirdParty\Silk\LICENSE-MIT"><Link>ThirdParty\Silk-MIT.txt</Link></Content>
+    <Content Include="..\ThirdParty\Silk\LICENSE-SDK"><Link>ThirdParty\Silk-SDK.txt</Link></Content>
     <Compile Include="ServerConnection.cs" />
     <Compile Include="MediaPreview.cs" />
     <Compile Include="Protocol\*.cs" />
@@ -98,4 +96,7 @@
     <PackageReference Include="Portable.BouncyCastle" Version="1.8.5" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\WindowsXaml\v$(VisualStudioVersion)\Microsoft.Windows.UI.Xaml.CSharp.targets" />
+  <Target Name="BuildSilk" BeforeTargets="PrepareForBuild" Inputs="@(SilkInputs)" Outputs="..\Native\obj\$(Platform)\WeChatSilk.dll">
+    <Exec Command="powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File &quot;$(MSBuildProjectDirectory)\..\Native\Build.ps1&quot; -Platform $(Platform)" />
+  </Target>
 </Project>

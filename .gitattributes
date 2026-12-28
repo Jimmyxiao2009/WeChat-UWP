@@ -1,0 +1,3 @@
+ThirdParty/Silk/src/* -text -diff
+ThirdParty/Silk/interface/* -text -diff
+ThirdParty/Silk/LICENSE-* -text

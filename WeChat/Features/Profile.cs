@@ -1,0 +1,217 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using Windows.UI.Xaml;
+using Windows.UI.Xaml.Controls;
+using WeChat.Core;
+using WeChat.Protocol;
+
+namespace WeChat
+{
+    public sealed partial class MainPage
+    {
+        private bool settingBusy;
+
+        private void ShowProfile(string id, string sourceRoom = null, Action back = null)
+        {
+            if (client == null || lifetime.IsCancellationRequested || settingBusy || sending) return;
+            bool room = ChatMessage.Group(id), mine = id == client.Mail.Account;
+            var panel = new StackPanel { Margin = new Thickness(14, 12, 14, 24), MaxWidth = 570 };
+            var scroll = new ScrollViewer { Content = panel };
+            Action refresh = () => ShowProfile(id, sourceRoom, back);
+            var token = ShowDetail(room ? "群聊信息" : mine ? "个人资料" : "详细资料",
+                scroll, back, id == Helper ? null : "刷新", id == Helper ? null : refresh);
+            var status = LabelText("", 13, true);
+            Action draw = () =>
+            {
+                if (token.IsCancellationRequested) return;
+                panel.Children.Clear();
+                var person = client.Mail.FindContact(id);
+                var roster = room ? client.Mail.FindRoom(id) : null;
+                var context = sourceRoom == null ? null : client.Mail.FindRoom(sourceRoom);
+                var name = context == null ? Display(id) : client.Mail.MemberLabel(context, id) ?? "群成员";
+                if (mine && name == id) name = "我";
+                var count = roster?.FullIds?.Count ?? roster?.Members.Count ?? 0;
+                var heading = new Grid { Background = Brush(255, 255, 255), Padding = new Thickness(14) };
+                heading.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(78) });
+                heading.ColumnDefinitions.Add(new ColumnDefinition());
+                var photo = new Grid { Width = 64, Height = 64, Background = Brush(211, 237, 225),
+                    HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+                var letter = LabelText(ChatRow.First(name), 27);
+                letter.VerticalAlignment = VerticalAlignment.Center;
+                letter.HorizontalAlignment = HorizontalAlignment.Center;
+                photo.Children.Add(letter);
+                var avatar = new Image { Stretch = Windows.UI.Xaml.Media.Stretch.UniformToFill };
+                var url = person?.LargeAvatarUrl ?? person?.SmallAvatarUrl;
+                if (!string.IsNullOrWhiteSpace(url)) SetAvatar(avatar, url);
+                photo.Children.Add(avatar);
+                heading.Children.Add(photo);
+                var labels = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                labels.Children.Add(LabelText(name, 20));
+                if (room) labels.Children.Add(LabelText(count > 0 ? count + " 位成员" : "群聊", 14, true));
+                if (id == Helper) labels.Children.Add(LabelText("在自己的设备间传送消息和文件", 14, true));
+                if (!room && !string.IsNullOrWhiteSpace(person?.Nickname) && name != person.Nickname)
+                    labels.Children.Add(LabelText("昵称   " + person.Nickname, 14, true));
+                if (!room && !string.IsNullOrWhiteSpace(person?.Alias))
+                    labels.Children.Add(LabelText("微信号   " + person.Alias, 14, true));
+                Grid.SetColumn(labels, 1);
+                heading.Children.Add(labels);
+                panel.Children.Add(heading);
+                if (person != null && !room)
+                {
+                    var region = string.Join("  ", new[] { person.Country, person.Province, person.City }
+                        .Where(s => !string.IsNullOrWhiteSpace(s)));
+                    if (region != "") panel.Children.Add(LabelText("地区    " + region));
+                    if (person.Gender == 1 || person.Gender == 2)
+                        panel.Children.Add(LabelText("性别    " + (person.Gender == 1 ? "男" : "女")));
+                    if (!string.IsNullOrWhiteSpace(person.Signature))
+                    {
+                        var bio = LabelText("个性签名    " + person.Signature);
+                        bio.IsTextSelectionEnabled = true;
+                        panel.Children.Add(bio);
+                    }
+                }
+                if (context != null && !mine && sourceRoom == peer && context.Members.ContainsKey(id))
+                    panel.Children.Add(CommandButton("@ " + name, () => { CloseDetail(); AddMention(id, name); }, true));
+                if (!mine)
+                {
+                    panel.Children.Add(CommandButton(id == peer ? "返回聊天" : "发消息", () =>
+                    {
+                        if (id == peer) CloseDetail();
+                        else OpenThread(id);
+                    }, id != peer));
+                    panel.Children.Add(CommandButton("查找聊天记录", () => SearchMessages(id, "", refresh)));
+                }
+                if (room && count > 0)
+                {
+                    panel.Children.Add(CommandButton("查看群成员 (" + count + ")", () => ShowMembers(roster, refresh)));
+                    if (roster.Owner != null)
+                        panel.Children.Add(LabelText("群主    " + (client.Mail.MemberLabel(roster, roster.Owner) ??
+                            (roster.Owner == client.Mail.Account ? "我" : "群成员")), 14, true));
+                }
+                var kind = PeerClassifier.Classify(id, person);
+                if (!mine && id != Helper && sourceRoom == null && (kind == PeerKind.Group || kind == PeerKind.Personal))
+                {
+                    panel.Children.Add(LabelText("会话设置", 17));
+                    foreach (var option in new[] { ChatSetting.Pin, ChatSetting.Mute, ChatSetting.Fold })
+                    {
+                        string caption = SettingName(option);
+                        bool? value = person?.Setting(option);
+                        var button = CommandButton(caption + "    " + (value == null ? "待确认" : value.Value ? "已开启" : "已关闭"),
+                            () => ChangeSetting(id, option, value != true, token, status, refresh));
+                        button.HorizontalContentAlignment = HorizontalAlignment.Left;
+                        panel.Children.Add(button);
+                    }
+                }
+                panel.Children.Add(status);
+            };
+            draw();
+            if (id != Helper) ReadProfile(id, token, status, draw);
+        }
+
+        private static string SettingName(ChatSetting setting) =>
+            setting == ChatSetting.Pin ? "置顶聊天" : setting == ChatSetting.Mute ? "消息免打扰" : "折叠聊天";
+
+        private async void ReadProfile(string id, CancellationToken token, TextBlock hint, Action draw)
+        {
+            featureBusy++;
+            hint.Text = "正在更新资料…";
+            string result = "";
+            try
+            {
+                var person = await Task.Run(() => client.ProfileAsync(id, token), token);
+                if (person == null) result = "微信没有返回更多资料。";
+                if (!token.IsCancellationRequested) draw();
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { result = "资料暂时无法更新 · " + Error(ex); }
+            try
+            {
+                if (id.EndsWith("@chatroom", StringComparison.Ordinal) && !token.IsCancellationRequested &&
+                    !loading.Contains(id))
+                    await Task.Run(() => client.RoomAsync(id, token: token), token);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { result = "群成员无法更新 · " + Error(ex); }
+            finally
+            {
+                featureBusy--;
+                if (!token.IsCancellationRequested)
+                {
+                    hint.Text = result;
+                    draw();
+                    Render();
+                }
+            }
+        }
+
+        private async void ChangeSetting(string id, ChatSetting setting, bool on, CancellationToken token,
+            TextBlock hint, Action refresh)
+        {
+            if (settingBusy || sending || token.IsCancellationRequested) return;
+            settingBusy = true;
+            featureBusy++;
+            try
+            {
+                string text = (on ? "开启" : "关闭") + SettingName(setting);
+                string note = on && setting == ChatSetting.Fold ? "折叠时会同时取消置顶。" :
+                    on && setting == ChatSetting.Pin ? "置顶时会同时展开此会话。" :
+                    !on && setting == ChatSetting.Mute ? "关闭免打扰可能同时展开此会话。" : "";
+                if (!await Confirm(text, "在微信账号上为“" + Display(id) + "”" + text + "？" + note) ||
+                    token.IsCancellationRequested) return;
+                hint.Text = "正在更新并核对设置…";
+                bool confirmed = await Task.Run(() => client.ChangeSettingAsync(id, setting, on, token), token);
+                if (token.IsCancellationRequested) return;
+                Render();
+                await SaveLocal();
+                if (!confirmed) { hint.Text = "微信暂未确认更改，请刷新核对。"; return; }
+                settingBusy = false;
+                if (!token.IsCancellationRequested) refresh();
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { hint.Text = Error(ex) + "，请先刷新核对。"; }
+            finally { settingBusy = false; featureBusy--; }
+        }
+
+        private void ShowMembers(RoomRoster roster, Action back)
+        {
+            var container = new Grid { Background = Brush(255,255,255) };
+            container.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            container.RowDefinitions.Add(new RowDefinition());
+            var search = new TextBox { PlaceholderText = "搜索群昵称、备注或昵称", Margin = new Thickness(12) };
+            container.Children.Add(search);
+            var list = new ListView { SelectionMode = ListViewSelectionMode.None, IsItemClickEnabled = true,
+                ItemTemplate = (DataTemplate)Resources["Thread"], ItemContainerStyle = (Style)Resources["ThreadItem"] };
+            Grid.SetRow(list, 1);
+            container.Children.Add(list);
+            var token = ShowDetail("群成员", container, back);
+            var box = client.Mail;
+            var rows = new List<ChatRow>();
+            foreach (var id in roster.FullIds ?? roster.Members.Keys.ToList())
+            {
+                var person = box.FindContact(id);
+                var label = box.MemberLabel(roster, id) ?? (id == box.Account ? "我" : "群成员");
+                RoomMember member;
+                roster.Members.TryGetValue(id, out member);
+                string role = id == roster.Owner ? "群主" : roster.Administrators?.Contains(id) == true ? "管理员" : "";
+                var subtitle = string.Join(" · ", new[] { role, member?.RoomName, member?.Nickname, person?.Nickname }
+                    .Where(v => !string.IsNullOrWhiteSpace(v) && v != label && !v.StartsWith("wxid_") && v != id).Distinct());
+                rows.Add(new ChatRow(id, label, subtitle, 0) { Avatar = person?.SmallAvatarUrl });
+            }
+            list.ItemsSource = rows;
+            search.TextChanged += (s, args) =>
+            {
+                var q = search.Text.Trim();
+                list.ItemsSource = rows.Where(x => x.Name.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                    x.Summary.IndexOf(q, StringComparison.OrdinalIgnoreCase) >= 0).ToList();
+            };
+            list.ItemClick += (s, args) =>
+            {
+                if (!token.IsCancellationRequested)
+                    ShowProfile(((ChatRow)args.ClickedItem).Id, roster.Id, () => ShowMembers(roster, back));
+            };
+        }
+    }
+}

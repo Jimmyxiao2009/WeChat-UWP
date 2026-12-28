@@ -4,7 +4,7 @@ using System.Linq;
 
 namespace WeChat.Core
 {
-    public sealed class Contact
+    public sealed partial class Contact
     {
         public string Id { get; }
         public string Nickname { get; }
@@ -14,27 +14,45 @@ namespace WeChat.Core
         private readonly bool hasVerification;
         public bool? Pinned { get; }
         public bool? Muted { get; }
+        public bool? Folded { get; }
+        public string Province { get; }
+        public string City { get; }
+        public string Country { get; }
+        public string Signature { get; }
+        public uint? Gender { get; }
+        internal Proto Snapshot { get; }
         private readonly bool hasRoomSetting;
         public string LargeAvatarUrl { get; }
         public string SmallAvatarUrl { get; }
         public string DisplayName => !string.IsNullOrEmpty(Remark) ? Remark :
             !string.IsNullOrEmpty(Nickname) ? Nickname : Id;
 
-        internal Contact(Proto record)
+        internal Contact(Proto record, bool lookup = false)
         {
             Id = Proto.Identity(record.SkString(1));
+            if (lookup) Snapshot = record;
+            Province = record.Text(19);
+            City = record.Text(20);
+            Country = record.Text(38);
+            Signature = record.Text(21);
+            if (record.Optional(5).HasValue) Gender = record.UInt32(5);
             var mask = record.Optional(7);
             var bits = record.Optional(8);
             uint? flags = mask.HasValue && bits.HasValue ? (uint?)(uint)(mask.Value & bits.Value) : null;
             if (flags.HasValue) Pinned = (flags.Value & 0x800) != 0;
             if (Id.EndsWith("@chatroom", StringComparison.Ordinal))
             {
+                if (flags.HasValue) Folded = (flags.Value & 0x10000000) != 0;
                 var notification = record.Optional(17);
                 hasRoomSetting = notification.HasValue;
                 if (notification == 0 || notification == 1) Muted = notification == 0;
             }
-            else if (flags.HasValue && ((flags.Value & 1) != 0 || Id.EndsWith("@openim", StringComparison.Ordinal)))
-                Muted = (flags.Value & 0x200) != 0;
+            else
+            {
+                if (flags.HasValue && ((flags.Value & 1) != 0 || Id.EndsWith("@openim", StringComparison.Ordinal)))
+                    Muted = (flags.Value & 0x200) != 0;
+                if (record.Optional(83).HasValue) Folded = (record.UInt(83) & (record.Optional(82) ?? ulong.MaxValue) & 128) != 0;
+            }
             Nickname = record.SkString(2);
             Remark = record.SkString(10);
             Alias = record.Text(30);
@@ -49,6 +67,12 @@ namespace WeChat.Core
         {
             Id = patch.Id;
             Pinned = patch.Pinned ?? old?.Pinned;
+            Folded = patch.Folded ?? old?.Folded;
+            Province = patch.Province ?? old?.Province;
+            City = patch.City ?? old?.City;
+            Country = patch.Country ?? old?.Country;
+            Signature = patch.Signature ?? old?.Signature;
+            Gender = patch.Gender ?? old?.Gender;
             hasRoomSetting = patch.hasRoomSetting || old?.hasRoomSetting == true;
             Muted = patch.hasRoomSetting || (patch.Pinned.HasValue && !Id.EndsWith("@chatroom", StringComparison.Ordinal))
                 ? patch.Muted : old?.Muted;
@@ -130,7 +154,7 @@ namespace WeChat.Core
                     omitted = true;
                     continue;
                 }
-                var contact = new Contact(entry);
+                var contact = new Contact(entry, true);
                 Proto.Require(requested.Contains(contact.Id) && seen.Add(contact.Id), "Foreign or duplicate contact");
                 aligned &= requested[i] == contact.Id;
                 contacts.Add(contact);

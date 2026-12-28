@@ -99,14 +99,15 @@ namespace WeChat.Protocol
 
             // No account is shown before a verified reply. Renew only on an
             // explicit session rejection, never after an ambiguous timeout.
-            var account = new AccountClient(this);
-            try { TraceLogSync(await account.SyncAsync(live: false, token: token)); }
+            var history = await HistoryVault.Load(Account);
+            var account = new AccountClient(this, history);
+            try { TraceLogSync(await account.SyncAsync(live: history != null, scene: history == null ? 6u : 7u, token: token)); }
             catch (ServiceException e) when (e.Code == -13 && autoKey.Length >= 24)
             {
                 token.ThrowIfCancellationRequested();
                 await SessionVault.Clear();
                 await Renew(token);
-                TraceLogSync(await account.SyncAsync(live: false, token: token));
+                TraceLogSync(await account.SyncAsync(live: history != null, scene: history == null ? 6u : 7u, token: token));
             }
             await Remember();
             return account;

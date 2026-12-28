@@ -48,7 +48,7 @@ namespace WeChat.Core
 
         private struct Field
         {
-            internal int Tag, Wire, Offset, Size;
+            internal int Tag, Wire, Offset, Size, Start, End;
             internal ulong Value;
         }
 
@@ -62,6 +62,7 @@ namespace WeChat.Core
             int pos = 0;
             while (pos < data.Length)
             {
+                int start = pos;
                 uint key = Narrow(ReadVarint(data, ref pos));
                 Require(key >= 8 && fields.Count < 65536, "Invalid field tag or count");
                 var f = new Field { Tag = (int)(key >> 3), Wire = (int)(key & 7) };
@@ -75,6 +76,8 @@ namespace WeChat.Core
                     f.Size = (int)length;
                     pos += f.Size;
                 }
+                f.Start = start;
+                f.End = pos;
                 fields.Add(f);
             }
         }
@@ -121,6 +124,26 @@ namespace WeChat.Core
         }
 
         internal ulong? Optional(int tag) => Find(tag, 0)?.Value;
+        internal bool Has(int tag) => fields.Any(x => x.Tag == tag);
+        // An oplog contact write must preserve every unrelated field byte for byte.
+        internal byte[] ChangeNumbers(Dictionary<int, ulong> changes)
+        {
+            foreach (var tag in changes.Keys) UInt(tag);
+            using (var output = new MemoryStream())
+            {
+                foreach (var f in fields)
+                {
+                    ulong value;
+                    if (changes.TryGetValue(f.Tag, out value))
+                    {
+                        var encoded = new Writer().UInt(f.Tag, value).Build();
+                        output.Write(encoded, 0, encoded.Length);
+                    }
+                    else output.Write(raw, f.Start, f.End - f.Start);
+                }
+                return output.ToArray();
+            }
+        }
         internal ulong UInt(int tag) => Optional(tag) ?? throw new InvalidDataException("Missing integer " + tag);
         internal uint UInt32(int tag) => Narrow(UInt(tag));
         internal int Int32(int tag) => unchecked((int)UInt(tag));

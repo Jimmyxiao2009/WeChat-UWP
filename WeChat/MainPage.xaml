@@ -67,7 +67,7 @@
             </Grid.ColumnDefinitions>
             <Button x:Name="Back" Content="&#xE72B;" FontFamily="Segoe MDL2 Assets" Click="Back_Click"
                     Visibility="Collapsed" Background="Transparent" Foreground="White" Height="48" Width="48"/>
-            <TextBlock x:Name="Title" Grid.Column="1" Text="微信" Margin="8,0,4,0" FontSize="17"
+            <TextBlock x:Name="Title" Tapped="Title_Tapped" Grid.Column="1" Text="微信" Margin="8,0,4,0" FontSize="17"
                        Foreground="White" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                 <FontIcon x:Name="PinIcon" Glyph="&#xE718;" Visibility="Collapsed" Foreground="White" FontSize="14" AutomationProperties.Name="置顶"/>
@@ -87,11 +87,11 @@
                 <ProgressRing x:Name="BusyRing" Width="32" Height="32" Foreground="#087C50" Visibility="Collapsed" Margin="0,16,0,0"/>
                 <TextBlock x:Name="Hint" Text="请用另一台已登录微信的手机扫一扫，并在手机上确认登录。"
                            TextAlignment="Center" FontSize="15" Foreground="#435A53" TextWrapping="Wrap" Margin="0,14,0,20"/>
-                <CheckBox x:Name="RememberMe" Content="在此设备上加密保存登录状态" IsChecked="True" HorizontalAlignment="Center"/>
+                <CheckBox x:Name="RememberMe" Content="加密保存登录状态和近期消息" IsChecked="True" HorizontalAlignment="Center"/>
                 <Button x:Name="LoginButton" Content="获取登录二维码" Click="Login_Click" Style="{StaticResource Primary}"/>
-                <Button x:Name="Forget" Content="清除本机登录状态" Click="Forget_Click" Visibility="Collapsed"
+                <Button x:Name="Forget" Content="清除本机登录状态和记录" Click="Forget_Click" Visibility="Collapsed"
                         HorizontalAlignment="Center" Style="{StaticResource Quiet}"/>
-                <TextBlock Text="非官方测试版 · 1.0.0.2&#xA;消息仅保留在本次会话中。退出本机后需重新扫码。"
+                <TextBlock Text="非官方测试版 · 1.0.0.3&#xA;仅限本人设备使用。退出本机将清除保存的记录。"
                            TextAlignment="Center" TextWrapping="Wrap" FontSize="12" Foreground="#536962" Margin="0,20,0,0"/>
             </StackPanel>
         </ScrollViewer>
@@ -109,7 +109,7 @@
         <Grid x:Name="Inbox" Grid.Row="2" Visibility="Collapsed" MaxWidth="760" Background="White">
             <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
             <Grid x:Name="SearchPanel" Margin="12,8" Visibility="Collapsed">
-                <Grid.ColumnDefinitions><ColumnDefinition Width="114"/><ColumnDefinition/></Grid.ColumnDefinitions>
+                <Grid.ColumnDefinitions><ColumnDefinition Width="104"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <ComboBox x:Name="Category" SelectedIndex="0" SelectionChanged="Category_Changed" HorizontalAlignment="Stretch">
                     <ComboBoxItem Content="聊天"/>
                     <ComboBoxItem Content="个人"/>
@@ -123,7 +123,8 @@
                     <ComboBoxItem Content="相册账号"/>
                     <ComboBoxItem Content="全部"/>
                 </ComboBox>
-                <TextBox Grid.Column="1" x:Name="Filter" Margin="8,0,0,0" PlaceholderText="搜索当前分类" TextChanged="Filter_Changed"/>
+                <TextBox Grid.Column="1" x:Name="Filter" Margin="8,0,0,0" PlaceholderText="名称或微信号" TextChanged="Filter_Changed"/>
+                <Button Grid.Column="2" Style="{StaticResource Quiet}" Click="GlobalSearch_Click" Content="查消息" Padding="8,0"/>
             </Grid>
             <Pivot x:Name="Sections" Grid.Row="1" SelectionChanged="Section_Changed" Background="White">
                 <Pivot.Resources>
@@ -136,9 +137,14 @@
                 </Pivot.HeaderTemplate>
                 <PivotItem Header="微信" Margin="0">
                     <Grid>
-                        <ListView x:Name="Rows" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Row_Click"
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+                        <Button x:Name="PinGroup" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                Visibility="Collapsed" Background="#EFF5F1" Foreground="#266645" MinHeight="36" Padding="14,4" Click="PinGroup_Click"/>
+                        <Button x:Name="FoldGroup" Grid.Row="1" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                                Visibility="Collapsed" Background="#F4F6F5" Foreground="#54645D" MinHeight="40" Padding="14,5" Click="FoldGroup_Click"/>
+                        <ListView x:Name="Rows" Grid.Row="2" RightTapped="Rows_RightTapped" Holding="Rows_Holding" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Row_Click"
                                   ItemContainerStyle="{StaticResource ThreadItem}" ItemTemplate="{StaticResource Thread}"/>
-                        <TextBlock x:Name="NoItems" Foreground="#536962" Text="这个分类暂无会话"
+                        <TextBlock x:Name="NoItems" Grid.Row="2" Foreground="#536962" Text="这个分类暂无会话"
                                    HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
                     </Grid>
                 </PivotItem>
@@ -163,7 +169,7 @@
                 <PivotItem Header="我" Margin="0">
                     <ScrollViewer Background="#F0F3F2">
                         <StackPanel>
-                            <Grid Background="White" Margin="0,12,0,0" Padding="16">
+                            <Grid Background="White" Margin="0,12,0,0" Padding="16" Tapped="Self_Tapped">
                                 <Grid.ColumnDefinitions><ColumnDefinition Width="64"/><ColumnDefinition/></Grid.ColumnDefinitions>
                                 <Grid Background="#D9EFE5" Width="52" Height="52" HorizontalAlignment="Left">
                                     <FontIcon Glyph="&#xE77B;" Foreground="#008650" FontSize="24"/>
@@ -174,13 +180,25 @@
                                     <TextBlock x:Name="VaultStatus" Foreground="#60726B" FontSize="13" Margin="0,4,0,0"/>
                                 </StackPanel>
                             </Grid>
-                            <TextBlock Text="微信 UWP   1.0.0.2" FontSize="16" Margin="16,24,16,6"/>
-                            <TextBlock Text="非官方测试版。消息和草稿仅保留在本次运行中。" Foreground="#60726B" TextWrapping="Wrap" Margin="16,0,16,20"/>
+                            <Button Content="个人资料" Click="Self_Click" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,0"/>
+                            <StackPanel Background="White" Padding="16,12" Margin="0,6,0,0">
+                                <TextBlock Text="聊天记录" FontSize="18"/>
+                                <TextBlock x:Name="ArchiveInfo" TextWrapping="Wrap" Margin="0,6,0,8" Foreground="#536962"/>
+                                <Button Content="搜索聊天记录" Click="GlobalSearch_Click" HorizontalAlignment="Stretch"/>
+                                <Button x:Name="CatchUp" Content="补同步漫游消息" Click="CatchUp_Click" HorizontalAlignment="Stretch" Margin="0,8,0,0"/>
+                                <TextBlock Text="仅补入微信服务器当前提供的记录。不会覆盖本机历史。" Foreground="#60726B" FontSize="13" TextWrapping="Wrap" Margin="0,8,0,0"/>
+                                <TextBlock x:Name="ReplayStatus" TextWrapping="Wrap" Foreground="#126C50" Margin="0,4,0,0"/>
+                                <Button Content="检查聊天连接" Click="TestChat_Click" Margin="0,8,0,4" HorizontalAlignment="Stretch"/>
+                                <TextBlock x:Name="ChatCheck" TextWrapping="Wrap" Foreground="#536962" FontSize="13"/>
+                                <CheckBox x:Name="EnterSends" Content="按 Enter 发送，Shift+Enter 换行" Click="EnterSends_Click"/>
+                            </StackPanel>
+                            <TextBlock Text="微信 UWP   1.0.0.3" FontSize="16" Margin="16,24,16,6"/>
+                            <TextBlock Text="非官方测试版。草稿仅保留在本次运行中。" Foreground="#60726B" TextWrapping="Wrap" Margin="16,0,16,20"/>
                             <Button Content="退出本机" HorizontalAlignment="Stretch" Background="White" Foreground="#BF3535" Height="52">
                                 <Button.Flyout>
                                     <Flyout>
                                         <StackPanel MaxWidth="240">
-                                            <TextBlock Text="退出后将清除本机登录状态和临时消息，下次需重新扫码。" TextWrapping="Wrap"/>
+                                            <TextBlock Text="退出后将清除本机登录状态、历史消息和草稿，下次需重新扫码。" TextWrapping="Wrap"/>
                                             <Button Content="确认退出" Click="Disconnect_Click" HorizontalAlignment="Stretch" Background="#BA302F" Foreground="White" Margin="0,16,0,0"/>
                                         </StackPanel>
                                     </Flyout>
@@ -210,19 +228,53 @@
         </Grid>
         <Grid x:Name="Chat" Background="#EDEFEF" Grid.Row="2" Visibility="Collapsed" MaxWidth="760">
             <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <ListView x:Name="Messages" SelectionMode="None" Padding="0,8" Loaded="Messages_Loaded"/>
+            <ListView x:Name="Messages" SelectionMode="None" Padding="0,4" Loaded="Messages_Loaded">
+                <ListView.ItemsPanel>
+                    <ItemsPanelTemplate><StackPanel Orientation="Vertical"/></ItemsPanelTemplate>
+                </ListView.ItemsPanel>
+                <ListView.Header>
+                    <Button x:Name="Earlier" Content="查看更早的消息" Style="{StaticResource Quiet}"
+                            Click="Earlier_Click" HorizontalAlignment="Center" Visibility="Collapsed"/>
+                </ListView.Header>
+                <ListView.Footer>
+                    <Button x:Name="Later" Content="查看后面的消息" Style="{StaticResource Quiet}"
+                            Click="Later_Click" HorizontalAlignment="Center" Visibility="Collapsed"/>
+                </ListView.Footer>
+            </ListView>
             <Button x:Name="Jump" Visibility="Collapsed" Content="↓ 新消息" VerticalAlignment="Bottom"
                     HorizontalAlignment="Right" Margin="0,0,12,8" Background="#087C50" Foreground="White"
                     Click="Jump_Click"/>
-            <TextBlock x:Name="SendStatus" Grid.Row="1" TextWrapping="Wrap" Margin="12,4" Foreground="#A13520"/>
-            <Grid Grid.Row="2" Background="White" Padding="8">
-                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="78"/></Grid.ColumnDefinitions>
-                <TextBox x:Name="Draft" PlaceholderText="输入消息" TextWrapping="Wrap" AcceptsReturn="True"
-                         MaxLength="12000" MaxHeight="110" MinHeight="44" Margin="0,0,8,0"/>
-                <Button Grid.Column="1" x:Name="Send" Style="{StaticResource Primary}" Click="Send_Click" Content="发送"/>
+            <StackPanel Grid.Row="1">
+                <TextBlock x:Name="SendStatus" TextWrapping="Wrap" Margin="12,2" FontSize="13" Foreground="#A13520"/>
+                <Grid x:Name="ReplyBar" Background="#E1E9E6" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="44"/></Grid.ColumnDefinitions>
+                    <TextBlock x:Name="ReplyText" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" FontSize="13" Margin="12,0"/>
+                    <Button Grid.Column="1" Style="{StaticResource Quiet}" Content="×" Click="CancelReply_Click" AutomationProperties.Name="取消引用或提醒"/>
+                </Grid>
+            </StackPanel>
+            <Grid x:Name="Composer" Grid.Row="2" Background="White" Padding="4,6">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="42"/><ColumnDefinition/><ColumnDefinition Width="42"/><ColumnDefinition Width="62"/></Grid.ColumnDefinitions>
+                <Button x:Name="Microphone" FontFamily="Segoe MDL2 Assets" FontSize="20" Content="&#xE720;" Style="{StaticResource Quiet}"
+                        Click="Voice_Click" AutomationProperties.Name="录制语音" ToolTipService.ToolTip="录制语音" HorizontalAlignment="Stretch" Padding="0"/>
+                <TextBox Grid.Column="1" x:Name="Draft" PlaceholderText="输入消息" TextWrapping="Wrap" AcceptsReturn="True"
+                         MaxLength="12000" MaxHeight="110" MinHeight="44" Margin="0" KeyDown="Draft_KeyDown"/>
+                <Button x:Name="MoreTools" Grid.Column="2" FontSize="26" Content="+" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" Padding="0"
+                        AutomationProperties.Name="图片、文件和更多操作" ToolTipService.ToolTip="图片、文件和更多操作" Click="Tools_Click"/>
+                <Button Grid.Column="3" x:Name="Send" Style="{StaticResource Primary}" Padding="4" Click="Send_Click" Content="发送"/>
             </Grid>
         </Grid>
         <TextBlock x:Name="Status" Grid.Row="1" Visibility="Collapsed" Foreground="#215040"
                    Padding="12,4" FontSize="12" TextWrapping="Wrap" TextAlignment="Center" VerticalAlignment="Top"/>
+        <Grid x:Name="Detail" Grid.RowSpan="3" Background="#F1F4F3" Visibility="Collapsed">
+            <Grid.RowDefinitions><RowDefinition Height="52"/><RowDefinition/></Grid.RowDefinitions>
+            <Grid Background="#087C50">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <Button Style="{StaticResource Bar}" Content="&#xE72B;" AutomationProperties.Name="返回" Click="Back_Click"/>
+                <TextBlock x:Name="DetailTitle" Grid.Column="1" Foreground="White" VerticalAlignment="Center" Margin="6,0,0,0" FontSize="18" TextTrimming="CharacterEllipsis"/>
+                <Button x:Name="DetailAction" Grid.Column="2" Visibility="Collapsed" Background="Transparent" Foreground="White" MinHeight="44" Click="DetailAction_Click" Margin="0,0,6,0"/>
+            </Grid>
+            <Grid x:Name="DetailBody" Grid.Row="1" MaxWidth="760"/>
+        </Grid>
+        <MediaElement x:Name="AudioPlayer" Grid.Row="2" Height="0" Width="0" AutoPlay="False" MediaEnded="AudioEnded" MediaFailed="AudioFailed"/>
     </Grid>
 </Page>
