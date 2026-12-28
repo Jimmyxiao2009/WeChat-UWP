@@ -1,0 +1,81 @@
+# Run in Windows PowerShell 5.1 on a developer-mode PC with the UWP runtimes installed.
+param(
+    [ValidateSet('Debug', 'Release')] [string] $Configuration = 'Release',
+    [string] $MSBuild = 'C:\BT2017\MSBuild\15.0\Bin\MSBuild.exe'
+)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$work = Join-Path $PSScriptRoot ('obj\uwp-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
+$project = Join-Path $work 'WeChat'
+$identity = 'WeChat.LocalTests.' + [guid]::NewGuid().ToString('N').Substring(0, 8)
+$makeappx = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits\10\bin\10.0.15063.0\x64\makeappx.exe'
+New-Item -ItemType Directory -Path $project | Out-Null
+Copy-Item -LiteralPath (Join-Path $root 'ThirdParty') -Destination $work -Recurse
+foreach ($file in 'Assets','Core','Protocol','Properties','App.xaml','App.xaml.cs','MainPage.xaml','MainPage.xaml.cs','ServerConnection.cs','MediaPreview.cs','Package.appxmanifest','WeChat.csproj') {
+    Copy-Item -LiteralPath (Join-Path $root "WeChat\$file") -Destination $project -Recurse
+}
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Program.cs') -Destination $project
+$manifest = Join-Path $project 'Package.appxmanifest'
+$xml = (Get-Content -LiteralPath $manifest -Raw -Encoding UTF8).Replace('Name="WeChat.Dev"', ('Name="' + $identity + '"'))
+$xml = $xml.Replace('e2fa74d6-d762-4b06-a90f-c6638cf995a9', [guid]::NewGuid().ToString())
+$xml = $xml.Replace('DisplayName="WeChat"', 'DisplayName="WeChat Local Tests"')
+Set-Content -LiteralPath $manifest -Value $xml -Encoding UTF8
+$csproj = Join-Path $project 'WeChat.csproj'
+$xml = (Get-Content -LiteralPath $csproj -Raw -Encoding UTF8).Replace('<Compile Include="Core\Proto.cs" />',
+    '<Compile Include="Core\Proto.cs" /><Compile Include="Program.cs" />')
+Set-Content -LiteralPath $csproj -Value $xml -Encoding UTF8
+# Launch the original App and page, then run the shared suite off the UI thread.
+$code = Join-Path $project 'MainPage.xaml.cs'
+$source = Get-Content -LiteralPath $code -Raw -Encoding UTF8
+$hook = @'
+InitializeComponent();
+            Loaded += async (sender, args) =>
+            {
+                string result;
+                try { result = await System.Threading.Tasks.Task.Run(() => global::Program.Run()); }
+                catch (System.Exception e) { result = "FAIL: " + e.ToString(); }
+                var file = await Windows.Storage.ApplicationData.Current.LocalFolder.CreateFileAsync(
+                    "result.txt", Windows.Storage.CreationCollisionOption.ReplaceExisting);
+                await Windows.Storage.FileIO.WriteTextAsync(file, result);
+                Windows.UI.Xaml.Application.Current.Exit();
+            };
+'@
+if (-not $source.Contains('InitializeComponent();')) { throw 'MainPage test hook unavailable' }
+Set-Content -LiteralPath $code -Value ($source.Replace('InitializeComponent();', $hook)) -Encoding UTF8
+& $MSBuild $csproj /restore /t:Build /p:Platform=x86 /p:Configuration=$Configuration /nologo /v:minimal /clp:Summary
+if ($LASTEXITCODE -ne 0) { throw 'Test build failed' }
+$packages = @(Get-ChildItem -Path "$project\AppPackages\*\WeChat*.appx")
+if ($packages.Count -ne 1) { throw 'Expected one test package' }
+$layout = Join-Path $work 'layout'
+& $makeappx unpack /p $packages[0].FullName /d $layout | Out-Null
+if ($LASTEXITCODE -ne 0) { throw 'Test package unpack failed' }
+$registration = Join-Path $layout 'AppxManifest.xml'
+if (([xml](Get-Content -LiteralPath $registration -Raw -Encoding UTF8)).Package.Identity.Name -ne $identity) {
+    throw 'Unexpected test package identity'
+}
+if (Get-AppxPackage -Name $identity) { throw 'Test package identity already in use' }
+try {
+    Add-AppxPackage -Register $registration
+    $app = Get-AppxPackage -Name $identity
+    if (!$app -or $app.InstallLocation -ne $layout) { throw 'Test registration failed' }
+    $report = Join-Path $env:LOCALAPPDATA "Packages\$($app.PackageFamilyName)\LocalState\result.txt"
+    Start-Process -FilePath 'explorer.exe' -ArgumentList "shell:AppsFolder\$($app.PackageFamilyName)!App" -WindowStyle Hidden
+    $until = [DateTime]::UtcNow.AddSeconds(45)
+    do {
+        Start-Sleep -Milliseconds 300
+        if ((Test-Path -LiteralPath $report) -and (Get-Item -LiteralPath $report).Length -gt 0) {
+            $result = Get-Content -LiteralPath $report -Raw -Encoding UTF8
+            if ($result) { break }
+        }
+    } while ([DateTime]::UtcNow -lt $until)
+    if (!$result) { throw "No UWP result from $identity" }
+    $result | Set-Content -LiteralPath (Join-Path $PSScriptRoot "obj\Uwp-$Configuration.txt") -Encoding UTF8
+    if ($result -notmatch '^PASS: \d+ checks$') { throw $result }
+    Write-Output "UWP x86 $Configuration $result"
+}
+finally {
+    $test = Get-AppxPackage -Name $identity
+    if ($test -and $test.InstallLocation -eq $layout) {
+        Remove-AppxPackage -Package $test.PackageFullName
+    }
+}

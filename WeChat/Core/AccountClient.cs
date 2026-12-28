@@ -1,0 +1,136 @@
+using System;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace WeChat.Core
+{
+    // The transport owns the authenticated session and framing. The byte arrays
+    // passed here are business payloads, never complete network packets.
+    public interface IAccountTransport
+    {
+        string Account { get; }
+        string DeviceType { get; }
+        byte[] CreateBaseRequest();
+        Task<byte[]> ExchangeAsync(int operation, string path, byte[] request, CancellationToken cancellation);
+    }
+
+    public sealed class Heartbeat
+    {
+        public uint NextInterval { get; }
+        public uint Selector { get; }
+        internal Heartbeat(byte[] raw)
+        {
+            var p = new Proto(raw);
+            p.CheckStatus();
+            NextInterval = p.UInt32(2);
+            Selector = p.UInt32(3);
+        }
+    }
+
+    public sealed class AccountClient
+    {
+        private readonly IAccountTransport transport;
+        private readonly SemaphoreSlim syncGate = new SemaphoreSlim(1, 1);
+        public Mailbox Mail { get; }
+
+        public AccountClient(IAccountTransport transport)
+        {
+            this.transport = transport ?? throw new ArgumentNullException(nameof(transport));
+            Mail = new Mailbox(transport.Account);
+        }
+
+        private async Task<byte[]> Call(int operation, string name, byte[] payload, CancellationToken token)
+        {
+            token.ThrowIfCancellationRequested();
+            if (transport.Account != Mail.Account) throw new InvalidOperationException("Account changed");
+            var reply = await transport.ExchangeAsync(operation, "/cgi-bin/micromsg-bin/" + name, payload, token)
+                .ConfigureAwait(false);
+            if (transport.Account != Mail.Account) throw new InvalidOperationException("Account changed during exchange");
+            return reply;
+        }
+
+        public async Task<SyncPage> SyncAsync(uint scene = 6, bool live = true,
+            CancellationToken token = default(CancellationToken))
+        {
+            await syncGate.WaitAsync(token).ConfigureAwait(false);
+            try
+            {
+                var previous = Mail.Cursor;
+                var request = SyncPage.Request(previous, transport.DeviceType, scene);
+                var raw = await Call(138, "newsync", request, token).ConfigureAwait(false);
+                return Mail.Apply(raw, previous, live, deferInvalid: true);
+            }
+            finally { syncGate.Release(); }
+        }
+
+        public async Task<MomentsPage> MomentsAsync(MomentsPage previous, CancellationToken token)
+        {
+            if (previous != null && (previous.Owner != Mail.Account || previous.Oldest == 0))
+                throw new ArgumentException("Invalid feed continuation");
+            var request = MomentsPage.Request(transport.CreateBaseRequest(), previous);
+            var raw = await Call(211, "mmsnstimeline", request, token).ConfigureAwait(false);
+            return new MomentsPage(Mail.Account, raw, previous);
+        }
+
+        public async Task<Heartbeat> HeartbeatAsync(uint time, CancellationToken token = default(CancellationToken))
+        {
+            var request = new Writer().Bytes(1, transport.CreateBaseRequest()).UInt(2, time).Buffer(3, Mail.Cursor);
+            return new Heartbeat(await Call(518, "heartbeat", request.Build(), token).ConfigureAwait(false));
+        }
+
+        public async Task<SendReceipt> SendAsync(OutgoingMessage message,
+            CancellationToken token = default(CancellationToken))
+        {
+            // Never retry an ambiguous submission automatically.
+            var raw = await Call(522, "newsendmsg", message.Encode(Mail.Account), token).ConfigureAwait(false);
+            var result = new SendReceipt(raw, message);
+            Mail.RecordSend(message, result);
+            return result;
+        }
+
+        // Explicit one-shot notification. Local read state is independent of whether this succeeds.
+        public async Task<int> NotifyReadStateAsync(string peer, string clientId, bool unread,
+            ChatMessage through = null, CancellationToken token = default(CancellationToken))
+        {
+            var request = ReadControl.Encode(transport.CreateBaseRequest(), Mail.Account, peer, clientId, unread, through);
+            var reply = await Call(251, "statusnotify", request, token).ConfigureAwait(false);
+            var status = new Proto(reply).Child(1).UInt(1);
+            int code = unchecked((int)status);
+            Proto.Require(status <= uint.MaxValue || unchecked((ulong)(long)code) == status, "Invalid read status");
+            return code;
+        }
+
+        public async Task<ContactPage> ContactPageAsync(uint contactSequence = 0, uint roomSequence = 0,
+            CancellationToken token = default(CancellationToken))
+        {
+            var request = new Writer().Text(1, Mail.Account, 256).UInt(2, contactSequence).UInt(3, roomSequence);
+            var raw = await Call(851, "initcontact", request.Build(), token).ConfigureAwait(false);
+            return new ContactPage(raw, contactSequence, roomSequence);
+        }
+
+        public async Task<ContactLookup> ContactsAsync(string[] ids, CancellationToken token = default(CancellationToken))
+        {
+            if (ids == null || ids.Length < 1 || ids.Length > 2 || ids.Distinct().Count() != ids.Length)
+                throw new ArgumentException("Expected one or two distinct IDs");
+            var requested = (string[])ids.Clone();
+            var request = new Writer().Bytes(1, transport.CreateBaseRequest()).UInt(2, (ulong)requested.Length);
+            foreach (var id in requested) request.Child(3, new Writer().Text(1, Proto.Identity(id, 256), 256));
+            var data = request.UInt(4, 0).UInt(6, 0).Build();
+            var result = new ContactLookup(await Call(182, "getcontact", data, token).ConfigureAwait(false), requested);
+            foreach (var contact in result.Contacts) Mail.UpdateContact(contact);
+            return result;
+        }
+
+        public async Task<RoomRoster> RoomAsync(string id, RoomRoster previous = null,
+            CancellationToken token = default(CancellationToken))
+        {
+            if (!Proto.Identity(id, 256).EndsWith("@chatroom", StringComparison.Ordinal) ||
+                (previous != null && previous.Id != id)) throw new ArgumentException("Invalid room");
+            var request = new Writer().Bytes(1, transport.CreateBaseRequest())
+                .Text(2, id, 256).UInt(3, previous?.Version ?? 0);
+            var raw = await Call(551, "getchatroommemberdetail", request.Build(), token).ConfigureAwait(false);
+            return new RoomRoster(id, raw, previous);
+        }
+    }
+}

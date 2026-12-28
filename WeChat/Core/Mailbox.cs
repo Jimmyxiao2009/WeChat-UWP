@@ -1,0 +1,257 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace WeChat.Core
+{
+    public sealed class Conversation
+    {
+        public string Peer { get; }
+        public ChatMessage Latest { get; }
+        public int Unread { get; }
+        public bool MarkedUnread { get; }
+
+        internal Conversation(string peer, ChatMessage latest, int unread, bool markedUnread)
+        {
+            Peer = peer;
+            Latest = latest;
+            Unread = unread;
+            MarkedUnread = markedUnread;
+        }
+    }
+
+    // One account per mailbox. All mutable state is owned by this instance.
+    public sealed class Mailbox
+    {
+        private sealed class ThreadState
+        {
+            internal readonly Dictionary<ulong, ChatMessage> Messages = new Dictionary<ulong, ChatMessage>();
+            internal readonly Dictionary<ulong, string> Recalls = new Dictionary<ulong, string>();
+            internal readonly HashSet<ulong> Unread = new HashSet<ulong>();
+            internal uint ClearThrough;
+            internal bool MarkedUnread;
+            internal readonly HashSet<ulong> ReceivedMarks = new HashSet<ulong>();
+            private readonly Dictionary<ulong, long> arrival = new Dictionary<ulong, long>();
+            internal ChatMessage Latest;
+
+            internal void Add(ChatMessage message, bool live)
+            {
+                ulong id = message.ServerId;
+                ChatMessage existing;
+                if (Messages.TryGetValue(id, out existing))
+                {
+                    // A server echo can complete an already acknowledged local send.
+                    if (existing.Recalled || !existing.Outgoing || !message.Outgoing ||
+                        existing.Sequence.HasValue || !message.Sequence.HasValue) return;
+                    Messages[id] = message;
+                    if (Latest == existing) Latest = null;
+                    else if (!Newer(message, Latest)) return;
+                }
+                else
+                {
+                    string notice;
+                    if (Recalls.TryGetValue(id, out notice)) message = new ChatMessage(message, notice);
+                    Messages.Add(id, message);
+                    arrival.Add(id, arrival.Count);
+                    if (live && !message.Outgoing && message.Type != 10000 && message.Subtype != 62 &&
+                        message.CreatedAt > ClearThrough) Unread.Add(id);
+                }
+                if (Latest == null && Messages.Count > 1) Latest = Ordered().First();
+                else if (Latest == null || Newer(message, Latest)) Latest = message;
+            }
+
+            // Server IDs are opaque. Use local arrival order to break exact ties.
+            private bool Newer(ChatMessage a, ChatMessage b) =>
+                a.CreatedAt > b.CreatedAt || a.CreatedAt == b.CreatedAt &&
+                ((a.Sequence ?? 0) > (b.Sequence ?? 0) ||
+                 (a.Sequence ?? 0) == (b.Sequence ?? 0) && arrival[a.ServerId] > arrival[b.ServerId]);
+
+            internal IOrderedEnumerable<ChatMessage> Ordered() => Messages.Values
+                .OrderByDescending(m => m.CreatedAt).ThenByDescending(m => m.Sequence ?? 0)
+                .ThenByDescending(m => arrival[m.ServerId]);
+
+            internal void Recall(Recall recall)
+            {
+                if (Recalls.ContainsKey(recall.ServerId)) return;
+                Recalls.Add(recall.ServerId, recall.Notice);
+                ChatMessage message;
+                if (!Messages.TryGetValue(recall.ServerId, out message)) return;
+                var replacement = new ChatMessage(message, recall.Notice);
+                Messages[recall.ServerId] = replacement;
+                Unread.Remove(recall.ServerId);
+                if (Latest == message) Latest = replacement;
+            }
+        }
+
+        private readonly object gate = new object();
+        private readonly Dictionary<string, ThreadState> chats = new Dictionary<string, ThreadState>();
+        private readonly Dictionary<string, Contact> contacts = new Dictionary<string, Contact>();
+        private readonly List<SyncCommand> pending = new List<SyncCommand>();
+        private byte[] cursor = Proto.Empty;
+        private int pendingBytes;
+
+        public string Account { get; }
+        public Mailbox(string account) { Account = Proto.Identity(account); }
+        public byte[] Cursor { get { lock (gate) return (byte[])cursor.Clone(); } }
+        public IReadOnlyList<SyncCommand> Pending { get { lock (gate) return pending.ToArray(); } }
+
+        public Contact FindContact(string id)
+        {
+            lock (gate)
+            {
+                Contact value;
+                contacts.TryGetValue(id, out value);
+                return value;
+            }
+        }
+
+        public IReadOnlyList<Contact> Contacts(string query = "")
+        {
+            lock (gate)
+                return contacts.Values.Where(c => new[] { c.Id, c.Remark, c.Nickname, c.Alias }
+                    .Any(s => s != null && s.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0))
+                    .OrderBy(c => c.DisplayName).ThenBy(c => c.Id, StringComparer.Ordinal).ToList();
+        }
+
+        public IReadOnlyList<Conversation> Conversations()
+        {
+            lock (gate)
+                return chats.Where(c => c.Value.Latest != null)
+                    .Select(c => new Conversation(c.Key, c.Value.Latest, c.Value.Unread.Count, c.Value.MarkedUnread))
+                    .OrderByDescending(c => FindContact(c.Peer)?.Pinned == true)
+                    .ThenByDescending(c => c.Latest.CreatedAt).ThenBy(c => c.Peer, StringComparer.Ordinal).ToList();
+        }
+
+        public IReadOnlyList<ChatMessage> History(string peer, int skip = 0, int limit = 50, string search = "")
+        {
+            if (skip < 0 || limit < 1 || limit > 500) throw new ArgumentOutOfRangeException();
+            lock (gate)
+            {
+                ThreadState state;
+                if (!chats.TryGetValue(peer, out state)) return new ChatMessage[0];
+                return state.Ordered().Where(m => m.Body.IndexOf(search, StringComparison.OrdinalIgnoreCase) >= 0)
+                    .Skip(skip).Take(limit).ToList();
+            }
+        }
+
+        public void MarkRead(string peer, uint through)
+        {
+            lock (gate)
+            {
+                var state = Get(Proto.Identity(peer));
+                if (through >= state.ClearThrough) state.MarkedUnread = false;
+                state.ClearThrough = Math.Max(state.ClearThrough, through);
+                state.Unread.RemoveWhere(id => state.Messages[id].CreatedAt <= state.ClearThrough);
+            }
+        }
+
+        public void MarkUnread(string peer)
+        {
+            lock (gate) Get(Proto.Identity(peer)).MarkedUnread = true;
+        }
+
+        private void ApplyRead(ReadControl control)
+        {
+            var state = Get(control.Peer);
+            if (control.Id != 0 && !state.ReceivedMarks.Add(control.Id)) return;
+            if (control.Unread) state.MarkedUnread = true;
+            else MarkRead(control.Peer, control.Through);
+        }
+
+        private ThreadState Get(string peer)
+        {
+            ThreadState state;
+            if (!chats.TryGetValue(peer, out state)) chats.Add(peer, state = new ThreadState());
+            return state;
+        }
+
+        internal void RecordSend(OutgoingMessage message, SendReceipt receipt)
+        {
+            if (!receipt.Accepted) return;
+            lock (gate)
+                Get(message.Destination).Add(new ChatMessage(Account, message, receipt.ServerId.Value), false);
+        }
+
+        internal void UpdateContact(Contact patch)
+        {
+            lock (gate) contacts[patch.Id] = new Contact(patch, FindContact(patch.Id));
+        }
+
+        // Parse every command before mutating state. A malformed command leaves the
+        // previous cursor and all chats intact. Unknown controls stay available for replay.
+        public SyncPage Apply(byte[] response, byte[] expectedCursor, bool live = true, bool deferInvalid = false)
+        {
+            var page = new SyncPage(response, expectedCursor);
+            var updates = new List<Action>();
+            var deferred = new List<SyncCommand>();
+            foreach (var cmd in page.Commands)
+            {
+                try
+                {
+                    switch (cmd.Id)
+                    {
+                        case 2: case 17:
+                            var contact = new Contact(new Proto(cmd.Payload));
+                            updates.Add(() => UpdateContact(contact));
+                            break;
+                        case 4:
+                            var id = Contact.DeletedId(new Proto(cmd.Payload));
+                            updates.Add(() => contacts.Remove(id));
+                            break;
+                        case 5:
+                            var raw = new Proto(cmd.Payload);
+                            int type = raw.Int32(4);
+                            if (type == 51)
+                            {
+                                var control = ReadControl.TryParse(raw, Account);
+                                if (control != null) updates.Add(() => ApplyRead(control));
+                                else deferred.Add(cmd);
+                                break;
+                            }
+                            switch (type)
+                            {
+                                case 1: case 3: case 34: case 42: case 43: case 47: case 48:
+                                case 49: case 66: case 67: case 10000: case 10002: break;
+                                default: deferred.Add(cmd); continue;
+                            }
+                            var message = new ChatMessage(raw, Account);
+                            if (type == 10002)
+                            {
+                                var recall = message.ParseRecall(raw, Account);
+                                if (recall == null) deferred.Add(cmd);
+                                else updates.Add(() => Get(recall.Peer).Recall(recall));
+                            }
+                            else
+                            {
+                                Proto.Require(message.ServerId != 0, "No server message ID");
+                                updates.Add(() => Get(message.Peer).Add(message, live));
+                            }
+                            break;
+                        default: deferred.Add(cmd); break;
+                    }
+                }
+                catch (Exception e) when (deferInvalid && (e is System.Xml.XmlException ||
+                    e is System.IO.InvalidDataException || e is System.Text.DecoderFallbackException))
+                {
+                    // Keep unrecognized payloads out of the projection. Never apply a partial control.
+                    page.Invalid++;
+                    if (e is System.IO.InvalidDataException && e.Message == "XML too complex") page.ComplexXml++;
+                    deferred.Add(cmd);
+                }
+            }
+            lock (gate)
+            {
+                if (!cursor.SequenceEqual(expectedCursor)) throw new InvalidOperationException("Stale sync page");
+                int bytes = deferred.Sum(c => c.Payload.Length);
+                Proto.Require(pendingBytes + bytes <= Proto.MaxBytes && pending.Count + deferred.Count <= 65536,
+                    "Pending controls full");
+                foreach (var update in updates) update();
+                page.Deferred = deferred.Count;
+                pending.AddRange(deferred);
+                pendingBytes += bytes;
+                cursor = (byte[])page.Cursor.Clone();
+            }
+            return page;
+        }
+    }
+}

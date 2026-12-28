@@ -1,0 +1,54 @@
+# Run after building both Release platforms. Only the public certificate is exported.
+param([Parameter(Mandatory=$true)][string]$Thumbprint)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+Add-Type -AssemblyName System.Security
+$root = Split-Path -Parent $PSScriptRoot
+$dist = Join-Path $root 'dist'
+$cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$Thumbprint"
+if ($cert.Subject -ne 'CN=WeChatDev' -or !$cert.HasPrivateKey -or $cert.NotAfter -le (Get-Date)) {
+    throw 'Invalid test signing certificate'
+}
+$tool = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10\bin\10.0.15063.0\x64\signtool.exe'
+$version = ([xml](Get-Content "$root\WeChat\Package.appxmanifest" -Raw)).Package.Identity.Version
+foreach ($arch in 'ARM','x86') {
+    $name = "WeChat-UWP-$version-$arch"
+    $source = "$root\WeChat\AppPackages\WeChat_${version}_${arch}_Test"
+    $dir = Join-Path $dist $arch
+    $deps = Join-Path $dir Dependencies
+    New-Item -ItemType Directory -Path $deps -Force | Out-Null
+    $app = Join-Path $dir "$name.appx"
+    $original = Get-Item -Path "$source\WeChat_*.appx"
+    Copy-Item -LiteralPath $original.FullName -Destination $app
+    & $tool sign /fd SHA256 /s My /sha1 $Thumbprint $app
+    if ($LASTEXITCODE) { throw 'Signing failed' }
+    $archive = [IO.Compression.ZipFile]::OpenRead($app)
+    try {
+        $reader = [IO.StreamReader]::new($archive.GetEntry('AppxManifest.xml').Open())
+        $manifest = ([xml]$reader.ReadToEnd()).Package
+        $reader.Close()
+        if ($manifest.Identity.Name -ne 'WeChat.Dev' -or $manifest.Identity.Publisher -ne $cert.Subject -or
+            $manifest.Identity.ProcessorArchitecture -ne $arch -or $manifest.Identity.Version -ne $version -or
+            $manifest.Dependencies.TargetDeviceFamily.MinVersion -ne '10.0.10240.0') { throw 'Wrong package manifest' }
+        $entry = $archive.GetEntry('AppxSignature.p7x')
+        $buffer = [IO.MemoryStream]::new()
+        $entry.Open().CopyTo($buffer)
+        $cms = [Security.Cryptography.Pkcs.SignedCms]::new()
+        $cms.Decode($buffer.ToArray()[4..($buffer.Length-1)])
+        $cms.CheckSignature($true)
+        if ($cms.SignerInfos.Count -ne 1 -or $cms.SignerInfos[0].Certificate.Thumbprint -ne $Thumbprint) {
+            throw 'Unexpected signer'
+        }
+        Write-Output "$arch signature and manifest checked"
+    }
+    finally { $archive.Dispose() }
+    $cer = Join-Path $dir 'WeChatDev.cer'
+    [IO.File]::WriteAllBytes($cer, $cert.Export([Security.Cryptography.X509Certificates.X509ContentType]::Cert))
+    $runtime = @(Get-ChildItem "$source\Dependencies\$arch" -Filter Microsoft*.appx -File)
+    if ($runtime.Count -ne 3) { throw 'Unexpected dependency count' }
+    foreach ($file in $runtime) { Copy-Item -LiteralPath $file.FullName -Destination $deps }
+    Copy-Item "$root\INSTALL.md" $dir
+    $zip = Join-Path $dist "$name.zip"
+    Compress-Archive -LiteralPath $app,$cer,$deps,"$dir\INSTALL.md" -DestinationPath $zip -Force
+    Get-FileHash $zip -Algorithm SHA256 | Format-List Hash,Path
+}
