@@ -22,25 +22,30 @@ namespace WeChat
         private CancellationTokenSource lifetime;
         private AccountClient client;
         private Session current;
-        private MomentsPage feed;
-        private bool readingFeed;
+        private PostList feed;
+        private CancellationTokenSource feedSource;
         private string peer;
         private bool contacts, sending, syncing, fetching, hasMore = true;
         private uint contactSeq, roomSeq;
         private readonly HashSet<string> ids = new HashSet<string>();
         private readonly DispatcherTimer timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(6) };
         private readonly Dictionary<string, string> drafts = new Dictionary<string, string>();
-        private readonly MediaPreview media = new MediaPreview();
+        private readonly MediaPreview media;
         private readonly Dictionary<string, DateTime> nextLookup = new Dictionary<string, DateTime>();
         private readonly HashSet<string> loading = new HashSet<string>();
         private readonly ObservableCollection<ChatRow> conversationRows = new ObservableCollection<ChatRow>();
+        private readonly ObservableCollection<ChatRow> addressRows = new ObservableCollection<ChatRow>();
         private readonly Dictionary<ChatMessage, Action> refreshLabels = new Dictionary<ChatMessage, Action>();
         private ScrollViewer messageScroll;
         private IReadOnlyList<ChatMessage> shown;
         private const string Helper = "filehelper";
 
-        public MainPage()
+        public MainPage() : this(new MediaPreview(), new CdnHttp()) { }
+
+        internal MainPage(MediaPreview media, ICdnTransport cdn)
         {
+            this.media = media;
+            this.cdn = cdn;
             InitializeComponent();
             InitFeatures();
             SystemNavigationManager.GetForCurrentView().BackRequested += (s, e) => { e.Handled = GoBack(); };
@@ -56,8 +61,9 @@ namespace WeChat
             HeaderBar.Visibility = Show(panel != Inbox);
             Action.Visibility = Show(panel != Diagnostics && (client != null || lifetime == null));
             Action.Content = client == null ? "网络检测" : "同步";
-            PinIcon.Visibility = MuteIcon.Visibility = Visibility.Collapsed;
+            PinIcon.Visibility = MuteIcon.Visibility = MemberCount.Visibility = Visibility.Collapsed;
             Title.Text = panel == Diagnostics ? "网络检测" : panel == Chat ? ChatTitle() : "微信";
+            SyncThread.Visibility = Show(panel == Chat);
             if (panel == Chat) Action.Content = "详情";
             if (panel == Timeline) { Title.Text = "朋友圈"; Action.Content = "刷新"; }
             UpdateStatus();
@@ -72,9 +78,18 @@ namespace WeChat
 
         private bool GoBack()
         {
+            if (viewerSource != null) { ClosePostViewer(); return true; }
             if (Modal) { if (!sending && !settingBusy) CloseDetail(true); return true; }
             if (Diagnostics.Visibility == Visibility.Visible) View(LoginView);
-            else if (Timeline.Visibility == Visibility.Visible) View(Inbox);
+            else if (Timeline.Visibility == Visibility.Visible)
+            {
+                feedSource?.Cancel();
+                feedSource?.Dispose();
+                feedSource = null;
+                feed = null;
+                Posts.Items.Clear();
+                View(Inbox);
+            }
             else if (peer != null)
             {
                 if (sending) return true;
@@ -100,6 +115,15 @@ namespace WeChat
                 Refresh();
             }
         }
+        private void SyncThread_Click(object sender, RoutedEventArgs e)
+        {
+            if (peer == null || client == null || Modal) return;
+            LoadProfile(peer, true);
+            foreach (var slot in previews) slot.Failed = false;
+            SchedulePreviews();
+            Refresh();
+        }
+
         private void Retry_Click(object sender, RoutedEventArgs args) => CheckNetwork();
 
         private static string Error(Exception e)
@@ -254,7 +278,7 @@ namespace WeChat
                     try { await Task.Delay(Timeout.Infinite, ct); }
                     catch (OperationCanceledException) { }
                     timer.Stop();
-                    while (sending || syncing || fetching || readingFeed || replaying || loading.Count != 0 || featureBusy > 0) await Task.Delay(50);
+                    while (sending || syncing || fetching || replaying || loading.Count != 0 || featureBusy > 0) await Task.Delay(50);
                     await ClearDevice();
                     result = "已退出本机并清除登录状态和聊天记录。";
                 }
@@ -276,7 +300,10 @@ namespace WeChat
                 archive = null;
                 ResetFeatures();
                 syncSuccesses = syncCommands = syncDeferred = syncInvalid = 0;
-                ChatCheck.Text = "";
+                ChatCheck.Text = ContactInfo.Text = "";
+                refreshContactsAt = DateTime.MinValue;
+                peopleStatus = "pending";
+                peopleReceived = peopleErrors = 0;
                 lifetime.Dispose();
                 lifetime = null;
                 client = null;
@@ -291,6 +318,9 @@ namespace WeChat
                 SelfAvatar.Source = null;
                 SelfAvatar.Tag = null;
                 AddressBook.ItemsSource = null;
+                pendingNames.Clear();
+                profileAttempts.Clear();
+                addressRows.Clear();
                 conversationRows.Clear();
                 ids.Clear();
                 nextLookup.Clear();
@@ -299,6 +329,9 @@ namespace WeChat
                 drafts.Clear();
                 shown = null;
                 media.Clear();
+                feedSource?.Cancel();
+                feedSource?.Dispose();
+                feedSource = null;
                 feed = null;
                 Posts.Items.Clear();
                 Category.SelectedIndex = 0;
@@ -320,52 +353,12 @@ namespace WeChat
 
         private void Disconnect_Click(object sender, RoutedEventArgs e) { archive?.Close(); lifetime?.Cancel(); }
 
-        private void Moments_Click(object sender, RoutedEventArgs e)
-        {
-            View(Timeline);
-            if (feed == null) ReadFeed(false);
-        }
-
-        private void Older_Click(object sender, RoutedEventArgs e) => ReadFeed(true);
-
-        private async void ReadFeed(bool older)
-        {
-            if (readingFeed || lifetime.IsCancellationRequested) return;
-            readingFeed = true;
-            Older.IsEnabled = false;
-            FeedHint.Text = "正在读取动态…";
-            var ct = lifetime.Token;
-            try
-            {
-                var page = await Task.Run(() => client.MomentsAsync(older ? feed : null, ct));
-                ct.ThrowIfCancellationRequested();
-                TraceLog.Write("feed posts=" + page.Posts.Count + " skipped=" + page.Skipped);
-                if (!older) Posts.Items.Clear();
-                feed = page;
-                foreach (var post in page.Posts)
-                {
-                    var stack = new StackPanel { Margin = new Thickness(12) };
-                    var name = client.Mail.FindContact(post.Author)?.DisplayName;
-                    stack.Children.Add(new TextBlock { Text = name ?? (string.IsNullOrEmpty(post.Nickname) ? post.Author : post.Nickname),
-                        FontSize = 17, Foreground = new SolidColorBrush(Color.FromArgb(255, 8, 112, 75)) });
-                    stack.Children.Add(new TextBlock { Text = post.Body, TextWrapping = TextWrapping.Wrap,
-                        IsTextSelectionEnabled = true, FontSize = 16, Margin = new Thickness(0, 8, 0, 8) });
-                    var date = DateTimeOffset.FromUnixTimeSeconds(post.Time).ToLocalTime().ToString("MM-dd HH:mm");
-                    stack.Children.Add(new TextBlock { Text = date + "    赞 " + post.Likes + "    评论 " + post.Comments, Opacity = 0.7 });
-                    Posts.Items.Add(new Border { Background = new SolidColorBrush(Colors.White), Child = stack, Margin = new Thickness(0,4,0,4) });
-                }
-                FeedHint.Text = page.Oldest == 0 ? "没有更多动态" : "仅预览文字和分享标题";
-                if (page.Skipped > 0) FeedHint.Text += " · 跳过 " + page.Skipped + " 条无法解析的动态";
-            }
-            catch (Exception ex) { FeedHint.Text = Error(ex) + " · 点刷新重试"; }
-            finally { readingFeed = false; Older.IsEnabled = feed != null && feed.Oldest > 0 && Posts.Items.Count < 300; }
-        }
-
         private async void Refresh()
         {
             if (syncing || client == null || lifetime.IsCancellationRequested) return;
             var ct = lifetime.Token;
             syncing = true;
+            SyncThread.IsEnabled = false;
             bool succeeded = false;
             try
             {
@@ -385,6 +378,7 @@ namespace WeChat
                 if (archive?.SaveFailed == true) Status.Text += " · 记录保存失败";
                 if (current?.SaveFailed == true) Status.Text += " · 保存登录状态失败";
                 succeeded = true;
+                if (!more && !ct.IsCancellationRequested) SyncPeople(false);
                 if (!more && !ct.IsCancellationRequested && loading.Count == 0)
                 {
                     if (peer != null) LoadProfile(peer);
@@ -412,6 +406,7 @@ namespace WeChat
             finally
             {
                 syncing = false;
+                SyncThread.IsEnabled = true;
                 UpdateStatus();
                 if (succeeded && !ct.IsCancellationRequested)
                 {
@@ -430,7 +425,9 @@ namespace WeChat
             var info = client.Mail.FindContact(peer);
             PinIcon.Visibility = Show(info?.Pinned == true);
             MuteIcon.Visibility = Show(info?.Muted == true);
-            return Display(peer) + (count > 0 ? " (" + count + ")" : "");
+            MemberCount.Text = count > 0 ? "(" + count + ")" : "";
+            MemberCount.Visibility = Show(count > 0);
+            return Display(peer);
         }
         private void Search_Click(object sender, RoutedEventArgs e)
         {
@@ -494,8 +491,16 @@ namespace WeChat
             var rows = new List<ChatRow>();
             if (contacts)
             {
-                foreach (var id in client.Mail.Contacts().Select(x => x.Id).Concat(ids).Distinct())
-                    rows.Add(new ChatRow(id, Display(id), ChatMessage.Group(id) ? "群聊" : id, 0));
+                foreach (var id in client.Mail.Contacts().OrderByDescending(c => c.Starred == true)
+                    .Select(x => x.Id).Concat(ids).Distinct().Where(x => x != client.Mail.Account))
+                {
+                    var info = client.Mail.FindContact(id);
+                    string label = Display(id);
+                    string subtitle = ChatMessage.Group(id) ? "群聊" : info?.Blocked == true ? "已加入黑名单" :
+                        info?.Starred == true ? "★ 星标朋友" : info?.Nickname != label && !string.IsNullOrEmpty(info?.Nickname) ?
+                        "昵称  " + info.Nickname : info?.Alias ?? "";
+                    rows.Add(new ChatRow(id, label, subtitle, 0));
+                }
             }
             else
             {
@@ -508,6 +513,10 @@ namespace WeChat
                     rows.Add(new ChatRow(item.Peer, Display(item.Peer), preview, item.Unread,
                         item.Latest.CreatedAt, client.Mail.FindContact(item.Peer), room?.Members.Count ?? 0, item.MarkedUnread));
                 }
+                var placeholders = client.Mail.EmptyPinnedOrFolded().Select(c => new ChatRow(c.Id, Display(c.Id),
+                    drafts.ContainsKey(c.Id) ? "[草稿] " + drafts[c.Id] : "本机暂无消息", 0, null, c));
+                int afterPinned = rows.TakeWhile(r => r.Pinned == Visibility.Visible).Count();
+                rows.InsertRange(afterPinned, placeholders);
                 if (rows.All(x => x.Id != Helper)) rows.Add(new ChatRow(Helper, Display(Helper), "在自己的设备间传送文件和消息", 0));
             }
             var visible = rows.Where(x =>
@@ -526,20 +535,18 @@ namespace WeChat
                 var info = client.Mail.FindContact(row.Id);
                 row.Avatar = info?.SmallAvatarUrl ?? info?.LargeAvatarUrl;
             }
-            if (contacts) AddressBook.ItemsSource = visible;
-            else
+            if (!contacts) ArrangeThreads(visible, query.Length != 0);
+            // Keep the collection and scroll position while visible rows acquire their profiles.
+            var items = contacts ? addressRows : conversationRows;
+            var view = contacts ? AddressBook : Rows;
+            if (view.ItemsSource == null) view.ItemsSource = items;
+            if (visible.Count != items.Count)
             {
-                ArrangeThreads(visible, query.Length != 0);
-                // Late profiles shouldn't bring a scrolled list back to the top.
-                if (Rows.ItemsSource == null) Rows.ItemsSource = conversationRows;
-                if (visible.Count != conversationRows.Count)
-                {
-                    conversationRows.Clear();
-                    foreach (var row in visible) conversationRows.Add(row);
-                }
-                else for (int i = 0; i < visible.Count; i++)
-                    if (!conversationRows[i].Matches(visible[i])) conversationRows[i] = visible[i];
+                items.Clear();
+                foreach (var row in visible) items.Add(row);
             }
+            else for (int i = 0; i < visible.Count; i++)
+                if (!items[i].Matches(visible[i])) items[i] = visible[i];
             (contacts ? NoPeople : NoItems).Visibility = Show(visible.Count == 0 && (contacts || PinGroup.Visibility != Visibility.Visible && FoldGroup.Visibility != Visibility.Visible));
             SectionInfo.Text = ((ComboBoxItem)Category.SelectedItem)?.Content + " · " + visible.Count +
                 (contacts ? " 位" : " 个会话");
@@ -630,9 +637,12 @@ namespace WeChat
             var scroll = ChildOf<ScrollViewer>(Messages);
             if (scroll == null || scroll == messageScroll) return;
             messageScroll = scroll;
+            scroll.SizeChanged += (s, e) => SchedulePreviews();
+            SchedulePreviews();
             scroll.ViewChanged += (s, e) =>
             {
                 if (!inHistory && AtBottom()) Jump.Visibility = Visibility.Collapsed;
+                SchedulePreviews();
             };
         }
 
@@ -733,6 +743,7 @@ namespace WeChat
 
         private void RenderChat()
         {
+            CheckOpenMessage();
             Title.Text = ChatTitle();
             if (anchor.HasValue)
                 skipMessages = Math.Max(0, client.Mail.Position(peer, anchor.Value));
@@ -786,6 +797,7 @@ namespace WeChat
                 else if (history[0] != shown[0]) Jump.Visibility = Visibility.Visible;
             }
             shown = history;
+            SchedulePreviews();
         }
 
 

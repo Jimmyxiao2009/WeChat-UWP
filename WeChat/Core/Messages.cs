@@ -22,6 +22,7 @@ namespace WeChat.Core
         public string Preview { get; private set; }
         public string Description { get; private set; }
         public MessageCard Card { get; private set; }
+        internal bool IsSticker => Type == 47 || Type == 49 && Subtype == 8;
         public bool Recalled { get; }
         public byte[] InlineData { get; }
         public byte[] Source { get; }
@@ -87,7 +88,7 @@ namespace WeChat.Core
                 {
                     Proto.Require(end > 0 && end <= 512, "Missing group sender");
                     Sender = Proto.Identity(text.Substring(0, end));
-                    Proto.Require(!Group(Sender), "Nested group sender");
+                    Proto.Require(!Group(Sender) || Type == 10002 && Sender == Peer, "Nested group sender");
                     text = text.Substring(end + 2);
                 }
             }
@@ -159,11 +160,11 @@ namespace WeChat.Core
             return found.FirstOrDefault();
         }
 
-        internal Recall ParseRecall(Proto p, string own)
+        internal Recall ParseRecall(Proto p, string own, XElement root)
         {
-            var root = Xml(Body, 128 * 1024, 256);
             if (root.Name != "sysmsg" || (string)root.Attribute("type") != "revokemsg") return null;
             Proto.Require(root.Elements().All(e => e.Name == "revokemsg"), "Unexpected recall command");
+            Proto.Require(Proto.Utf8.GetByteCount(Body) <= 128 * 1024, "Recall too large");
             var revoke = Unique(root, "revokemsg");
             string[] names = { "session", "msgid", "newmsgid", "replacemsg", "revoketime", "announcement_id" };
             Proto.Require(revoke.Elements().All(e => !e.HasElements && names.Contains(e.Name.ToString())) &&

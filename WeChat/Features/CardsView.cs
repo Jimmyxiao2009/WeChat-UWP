@@ -28,9 +28,14 @@ namespace WeChat
         private Border CardBubble(ChatMessage item)
         {
             var body = new StackPanel();
-            bool photo = item.Type == 3 || item.Type == 47 || item.Type == 43;
+            bool photo = item.Type == 3 || item.IsSticker || item.Type == 43;
+            bool imageOnly = item.Type == 3 || item.IsSticker;
             var card = item.Card;
-            if (card == null)
+            if (imageOnly)
+            {
+                body.Children.Add(PreviewBubble(item));
+            }
+            else if (card == null)
             {
                 var text = LabelText(item.Preview, 16);
                 text.Margin = new Thickness(0);
@@ -38,26 +43,8 @@ namespace WeChat
             }
             else
             {
-                if ((photo || item.Type == 49) && item.InlineData?.Length > 0)
-                {
-                    var pic = new Image { MaxWidth = 196, MaxHeight = 190, Stretch = Windows.UI.Xaml.Media.Stretch.Uniform,
-                        HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 5) };
-                    body.Children.Add(pic);
-                    var wasFollowing = shown == null || AtBottom();
-                    pic.SizeChanged += (sender, args) =>
-                    {
-                        if (wasFollowing && !inHistory && peer == item.Peer && shown?.FirstOrDefault() == item)
-                            ToBottom();
-                    };
-                    pic.ImageOpened += (sender, args) =>
-                    {
-                        if (!wasFollowing || inHistory || peer != item.Peer || shown?.FirstOrDefault() != item) return;
-                        // Wait for XAML to measure the decoded thumbnail before scrolling.
-                        pic.UpdateLayout();
-                        ToBottom();
-                    };
-                    MediaPreview.Thumbnail(pic, item.InlineData);
-                }
+                if (photo || item.Type == 49 && (item.InlineData?.Length > 0 || card.Thumbnail?.Valid == true))
+                    body.Children.Add(PreviewBubble(item));
                 var heading = new Grid();
                 heading.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 heading.ColumnDefinitions.Add(new ColumnDefinition());
@@ -65,8 +52,7 @@ namespace WeChat
                     Foreground = Brush(9, 106, 72), Margin = new Thickness(0, 0, 7, 0) };
                 heading.Children.Add(icon);
                 string caption = item.Type == 34 ? (card.Title ?? "播放语音") :
-                    photo ? (item.Type == 43 ? "播放视频" : item.Type == 3 ? "查看图片" : "查看表情") :
-                    card.Kind;
+                    item.Type == 43 ? "播放视频" : card.Kind;
                 var kind = LabelText(caption, item.Type == 34 ? 16 : 13, item.Type != 34);
                 Grid.SetColumn(kind, 1);
                 heading.Children.Add(kind);
@@ -96,8 +82,9 @@ namespace WeChat
             }
             var balloon = new Border
             {
-                Padding = photo ? new Thickness(6) : new Thickness(12, 8, 12, 8), CornerRadius = new CornerRadius(3),
-                Background = item.Outgoing ? Brush(160, 232, 109) : Brush(255, 255, 255),
+                Padding = imageOnly ? new Thickness(0) : photo ? new Thickness(6) : new Thickness(12, 8, 12, 8), CornerRadius = new CornerRadius(3),
+                Background = imageOnly ? new Windows.UI.Xaml.Media.SolidColorBrush(Windows.UI.Colors.Transparent) :
+                    item.Outgoing ? Brush(160, 232, 109) : Brush(255, 255, 255),
                 HorizontalAlignment = item.Outgoing ? HorizontalAlignment.Right : HorizontalAlignment.Left, Child = body
             };
             if (card != null) Windows.UI.Xaml.Automation.AutomationProperties.SetName(balloon, "打开" + item.Preview);
@@ -107,19 +94,21 @@ namespace WeChat
         private void OpenCard(ChatMessage item)
         {
             if (Modal || sending || !client.Mail.Available(item)) return;
+            if (item.IsSticker) { DownloadMedia(item, false, false); return; }
             switch (item.Type)
             {
                 case 34: PlayVoice(item); return;
-                case 3: case 43: case 47: DownloadMedia(item, false, false); return;
+                case 3: case 43: DownloadMedia(item, false, false); return;
             }
-            if (item.Subtype == 40) { DownloadMedia(item, false, false); return; }
+            if (item.Subtype == 40 && item.Card.Transcript == null) { DownloadMedia(item, false, false); return; }
             CardDetails(item, item.Card);
         }
 
         private void CardDetails(ChatMessage item, MessageCard card)
         {
+            if (!client.Mail.Available(item)) { SendStatus.Text = "原消息已撤回或更新。"; return; }
             var content = new StackPanel { Margin = new Thickness(16, 14, 16, 24), MaxWidth = 620 };
-            var token = ShowDetail(card.Kind, new ScrollViewer { Content = content });
+            var token = ShowDetail(card.Kind, new ScrollViewer { Content = content }, message: item);
             var meta = LabelText(client.Mail.SenderName(item) + "   " + ChatRow.When(item.CreatedAt, true), 13, true);
             content.Children.Add(meta);
             if (card.Title != null)

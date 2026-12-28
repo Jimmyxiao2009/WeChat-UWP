@@ -36,6 +36,12 @@ namespace WeChat.Core
         public ulong QuotedId { get; private set; }
         public string MapPoint { get; private set; }
         internal MediaRef Primary, Original, Thumbnail;
+        internal Uri StickerSource, EncryptedSticker, ExternalSticker;
+        internal string StickerKey, ExternalMd5;
+        internal int PreviewWidth, PreviewHeight;
+        internal const int StickerLimit = 16 * 1024 * 1024;
+        internal bool HasSticker => (StickerSource != null || EncryptedSticker != null) &&
+            Size <= StickerLimit && MediaRef.Hex32(Primary?.Md5) || ExternalSticker != null;
         internal string AppId, AttachId;
         internal uint SdkVersion;
         internal string Caption => "[" + Kind + "]" + (string.IsNullOrEmpty(Title) ? "" : " " + Title);
@@ -79,6 +85,50 @@ namespace WeChat.Core
             return uri;
         }
 
+        // A signed media locator is never an ordinary link (copy, search, share).
+        internal static Uri StickerUri(string source)
+        {
+            if (string.IsNullOrEmpty(source) || source.Length > 8192 || source.Any(char.IsControl) ||
+                source.Contains("\\") || source.Contains("#")) return null;
+            Uri uri;
+            if (!Uri.TryCreate(source, UriKind.Absolute, out uri) ||
+                (uri.Scheme != "http" && uri.Scheme != "https") || !uri.IsDefaultPort ||
+                uri.UserInfo.Length != 0 || uri.HostNameType != UriHostNameType.Dns || uri.IsLoopback) return null;
+            string host = uri.Host.ToLowerInvariant();
+            if (host.Length > 253 || host.Split('.').Any(label => label.Length == 0 || label.Length > 63 ||
+                label[0] == '-' || label.Last() == '-' || label.Any(ch =>
+                    !(ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' || ch == '-')))) return null;
+            string[] suffixes = { ".qpic.cn", ".tc.qq.com", ".tc.qq.com.cn", ".wechat.com", ".weixin.qq.com", ".qlogo.cn" };
+            if (host != "snsvideo.c2c.qq.com.cn" && !suffixes.Any(x => host.EndsWith(x, StringComparison.Ordinal))) return null;
+            return uri;
+        }
+
+        private void Dimensions(string width, string height)
+        {
+            long w = Number(width), h = Number(height);
+            if (w > 0 && w <= 16384 && h > 0 && h <= 16384)
+            {
+                PreviewWidth = (int)w;
+                PreviewHeight = (int)h;
+            }
+        }
+
+        private void SharedSticker(XElement attach)
+        {
+            string md5 = Value(attach, "emoticonmd5"), code = Value(attach, "emojiinfo");
+            if (Size <= 0 || Size > StickerLimit || !MediaRef.Hex32(md5) ||
+                string.IsNullOrEmpty(code) || code.Length > 32768) return;
+            try
+            {
+                var fields = new Proto(Convert.FromBase64String(code));
+                if (!string.Equals(md5, fields.Text(1), StringComparison.OrdinalIgnoreCase)) return;
+                StickerSource = StickerUri(fields.Text(2));
+                if (StickerSource != null) Primary = new MediaRef(0, null, null, Size, md5);
+            }
+            catch (Exception ex) when (ex is FormatException || ex is System.IO.InvalidDataException ||
+                ex is System.Text.DecoderFallbackException) { }
+        }
+
         internal static MessageCard Read(int type, int subtype, XElement node)
         {
             var c = new MessageCard();
@@ -91,8 +141,9 @@ namespace WeChat.Core
                     var key = Attr(img, "aeskey");
                     c.Original = new MediaRef(1, Attr(img, "cdnbigimgurl"), key,
                         Number(Attr(img, "hdlength")), Attr(img, "md5"));
-                    c.Primary = new MediaRef(2, Attr(img, "cdnmidimgurl"), key, c.Size,
-                        !c.Original.Valid ? Attr(img, "md5") : null);
+                    // The md5 attribute describes the original, even when only a resized copy is offered.
+                    c.Primary = new MediaRef(2, Attr(img, "cdnmidimgurl"), key, c.Size, Attr(img, "midmd5"));
+                    c.Dimensions(Attr(img, "cdnthumbwidth"), Attr(img, "cdnthumbheight"));
                     c.Thumbnail = Thumb(img);
                     break;
                 case 34:
@@ -110,6 +161,7 @@ namespace WeChat.Core
                     c.Size = Number(Attr(video, "length"));
                     c.Title = Join(Attr(video, "playlength") == null ? null : Number(Attr(video, "playlength")) + " 秒", FileSize(c.Size));
                     c.Primary = new MediaRef(4, Attr(video, "cdnvideourl"), Attr(video, "aeskey"), c.Size, Attr(video, "md5"));
+                    c.Dimensions(Attr(video, "cdnthumbwidth"), Attr(video, "cdnthumbheight"));
                     c.Thumbnail = Thumb(video);
                     break;
                 case 47:
@@ -117,8 +169,18 @@ namespace WeChat.Core
                     var emoji = node.Name == "emoji" ? node : node.Element("emoji");
                     c.Title = Clean(Attr(emoji, "desc"));
                     c.Size = Number(Attr(emoji, "len"));
-                    c.Link = WebLink(Attr(emoji, "cdnurl"));
+                    c.Dimensions(Attr(emoji, "width"), Attr(emoji, "height"));
+                    c.Thumbnail = Thumb(emoji);
+                    c.StickerSource = StickerUri(Attr(emoji, "cdnurl"));
                     c.Primary = new MediaRef(0, null, null, c.Size, Attr(emoji, "md5"));
+                    c.StickerKey = Attr(emoji, "aeskey");
+                    if (MediaRef.Hex32(c.StickerKey))
+                    {
+                        c.EncryptedSticker = StickerUri(Attr(emoji, "encrypturl"));
+                        c.ExternalMd5 = Attr(emoji, "externmd5");
+                        if (MediaRef.Hex32(c.ExternalMd5))
+                            c.ExternalSticker = StickerUri(Attr(emoji, "externurl"));
+                    }
                     break;
                 case 48:
                     var place = node.Name == "location" ? node : node.Element("location");
@@ -171,7 +233,7 @@ namespace WeChat.Core
                     Primary = new MediaRef(5, Value(attach, "cdnattachurl"), Value(attach, "aeskey"), Size,
                         First(Value(app, "md5"), Value(attach, "md5")));
                     break;
-                case 8: Kind = "表情"; break;
+                case 8: Kind = "表情"; SharedSticker(attach); break;
                 case 17: Kind = "实时位置"; break;
                 case 19:
                     Kind = "聊天记录";
@@ -183,7 +245,16 @@ namespace WeChat.Core
                     Kind = "小程序";
                     Detail = Clean(First(Value(app.Element("weappinfo"), "nickname"), Value(app, "sourcedisplayname"), Detail));
                     break;
-                case 40: Kind = "长消息"; break;
+                case 40:
+                    Kind = "长消息";
+                    var inner = Value(app, "realinnertype");
+                    if (inner == "19" || inner == null && app.Element("recorditem") != null)
+                    {
+                        Kind = "聊天记录";
+                        Transcript = History(app.Element("recorditem"));
+                        Detail = Detail ?? Clean(Transcript);
+                    }
+                    break;
                 case 50: case 51: case 63: Kind = "视频号"; break;
                 case 53: case 87: Kind = "群公告"; break;
                 case 57:
@@ -192,7 +263,7 @@ namespace WeChat.Core
                     ulong id;
                     if (ulong.TryParse(Value(refer, "svrid"), NumberStyles.None, CultureInfo.InvariantCulture, out id)) QuotedId = id;
                     var name = Clean(Value(refer, "displayname"), 80);
-                    var text = Clean(Value(refer, "content")) ?? Detail ?? "[引用消息]";
+                    var text = QuotedText(refer) ?? "[引用消息]";
                     Detail = name == null ? text : name + "：" + text;
                     break;
                 case 62: Kind = "拍一拍"; break;
@@ -209,36 +280,119 @@ namespace WeChat.Core
                     Number(Value(attach, "cdnthumblength")));
         }
 
+        private static string QuotedText(XElement refer)
+        {
+            // A non-text reference contains a wire body, sometimes with signed
+            // media URLs or keys. Show its type and a human title, never that body.
+            switch (Value(refer, "type"))
+            {
+                case null: case "1": return Clean(Value(refer, "content"));
+                case "3": return "[图片]";
+                case "34": return "[语音]";
+                case "42": case "66": case "67": return "[名片]";
+                case "43": return "[视频]";
+                case "47": return "[表情]";
+                case "48": return "[位置]";
+                case "49":
+                    var raw = refer.Element("content");
+                    if (raw == null) return "[应用消息]";
+                    try
+                    {
+                        var root = raw.HasElements ? raw.Elements().First() : ChatMessage.Xml(raw.Value, 131072, 3000);
+                        var app = root.Name == "appmsg" ? root : root.Element("appmsg");
+                        string kind;
+                        switch (Value(app, "type"))
+                        {
+                            case "5": kind = "链接"; break;
+                            case "6": kind = "文件"; break;
+                            case "8": return "[表情]";
+                            case "19": case "40": kind = "聊天记录"; break;
+                            case "33": case "36": kind = "小程序"; break;
+                            case "57": kind = "引用"; break;
+                            default: return "[应用消息]";
+                        }
+                        var title = Clean(Value(app, "title"), 100);
+                        return "[" + kind + "]" + (title == null ? "" : " " + title);
+                    }
+                    catch (Exception e) when (e is System.IO.InvalidDataException || e is System.Xml.XmlException)
+                    { return "[应用消息]"; }
+                default: return null;
+            }
+        }
+
         private static string History(XElement record)
         {
             if (record == null) return null;
+            var lines = new List<string>();
+            int written = 0, remaining = 2 * 1024 * 1024;
+            AppendHistory(record, lines, 0, ref written, ref remaining);
+            if (lines.Count == 0) return null;
+            if (written >= 65536 || lines.Count >= 500 || remaining <= 0) lines.Add("…");
+            return string.Join("\n", lines);
+        }
+
+        private static string RecordKind(string code)
+        {
+            switch (code)
+            {
+                case "2": return "[图片]";
+                case "3": return "[语音]";
+                case "4": return "[视频]";
+                case "5": return "[链接]";
+                case "6": return "[位置]";
+                case "7": return "[音乐]";
+                case "8": return "[文件]";
+                case "16": return "[名片]";
+                case "17": return "[聊天记录]";
+                case "19": return "[小程序]";
+                case "21": return "[笔记]";
+                case "22": case "23": return "[视频号]";
+                case "37": return "[表情]";
+                default: return "[消息]";
+            }
+        }
+
+        private static void AppendHistory(XElement record, List<string> lines, int depth,
+            ref int written, ref int remaining)
+        {
+            if (depth > 4 || written >= 65536 || lines.Count >= 500 || remaining <= 0) return;
             try
             {
-                var root = record.HasElements ? record.Elements().First() : ChatMessage.Xml(record.Value, 1048576, 20000);
-                var list = new List<string>();
-                int written = 0;
-                foreach (var row in root.Descendants("dataitem").Take(500))
+                XElement root;
+                if (record.HasElements) root = record.Elements().First();
+                else
                 {
-                    var sender = Clean(First(Value(row, "sourcename"), Value(row.Element("dataitemsource"), "sourcename")), 64);
-                    var body = Clean(First(Value(row, "datadesc"), Value(row, "datatitle")), 2000);
-                    if (body == null)
-                    {
-                        switch (Attr(row, "datatype"))
-                        {
-                            case "2": body = "[图片]"; break;
-                            case "3": body = "[语音]"; break;
-                            case "4": body = "[视频]"; break;
-                            case "8": body = "[文件]"; break;
-                            default: body = "[消息]"; break;
-                        }
-                    }
-                    var line = (sender == null ? "" : sender + "：") + body;
-                    if ((written += line.Length) > 65536) { list.Add("…"); break; }
-                    list.Add(line);
+                    var xml = record.Value;
+                    remaining -= Proto.Utf8.GetByteCount(xml);
+                    if (remaining < 0 || string.IsNullOrWhiteSpace(xml)) return;
+                    root = ChatMessage.Xml(xml, 1048576, 20000);
                 }
-                return list.Count == 0 ? null : string.Join("\n", list);
+                var items = root.Name == "datalist" ? root : root.Element("datalist");
+                if (items == null) return;
+                foreach (var row in items.Elements("dataitem"))
+                {
+                    if (lines.Count >= 500 || written >= 65536 || remaining <= 0) return;
+                    var source = row.Element("dataitemsource");
+                    var sender = Clean(First(Value(row, "sourcename"), Value(row, "displayname"),
+                        Value(source, "sourcename"), Value(source, "displayname")), 64);
+                    var nested = row.Element("recordxml");
+                    string code = nested != null ? "17" : Attr(row, "datatype");
+                    var body = Clean(First(Value(row, "datadesc"), Value(row, "datatitle")), 2000);
+                    if (code == "2" || code == "3" || code == "4" || code == "37") body = null;
+                    if (body == null) body = RecordKind(code);
+                    else if (code != null && code != "1") body = RecordKind(code) + " " + body;
+                    var line = new string('　', depth) + (sender == null ? "" : sender + "：") + body;
+                    if ((written += line.Length) > 65536) return;
+                    lines.Add(line);
+                    if (nested != null)
+                    {
+                        int before = lines.Count;
+                        AppendHistory(nested, lines, depth + 1, ref written, ref remaining);
+                        if (before == lines.Count) lines[before - 1] += depth >= 4 ? "（已达展开上限）" : "（无法展开）";
+                    }
+                }
             }
-            catch (Exception e) when (e is System.IO.InvalidDataException || e is System.Xml.XmlException) { return null; }
+            catch (Exception e) when (e is System.IO.InvalidDataException || e is System.Xml.XmlException) { }
         }
     }
 }

@@ -13,6 +13,57 @@ namespace WeChat
     public sealed partial class MainPage
     {
         private bool settingBusy;
+        private readonly HashSet<string> pendingNames = new HashSet<string>();
+        private readonly Dictionary<string, DateTime> profileAttempts = new Dictionary<string, DateTime>();
+        private bool readingNames;
+
+        // initcontact returns IDs. Resolve only visible incomplete entries, at
+        // most two per request, without downloading group rosters in the list.
+        private async void AddressBook_Changing(ListViewBase sender, ContainerContentChangingEventArgs args)
+        {
+            var row = args.Item as ChatRow;
+            if (row == null || client == null || lifetime == null || row.Id == Helper) return;
+            if (args.InRecycleQueue) { pendingNames.Remove(row.Id); return; }
+            if (!contacts || peer != null || lifetime.IsCancellationRequested) return;
+            var person = client.Mail.FindContact(row.Id);
+            if (person != null && (person.HasFlags || PeerClassifier.Classify(row.Id, person) != PeerKind.Personal)
+                && person.DisplayName != row.Id) return;
+            DateTime retry;
+            if (profileAttempts.TryGetValue(row.Id, out retry) && retry > DateTime.UtcNow) return;
+            pendingNames.Add(row.Id);
+            if (readingNames) return;
+            readingNames = true;
+            featureBusy++;
+            var token = lifetime.Token;
+            var account = client;
+            try
+            {
+                while (pendingNames.Count > 0 && contacts && peer == null && !suspended)
+                {
+                    await Task.Delay(120, token);
+                    if (!contacts || peer != null || suspended) break;
+                    var batch = pendingNames.Take(2).ToArray();
+                    if (batch.Length == 0) break;
+                    foreach (var id in batch)
+                    {
+                        pendingNames.Remove(id);
+                        profileAttempts[id] = DateTime.UtcNow.AddMinutes(5);
+                    }
+                    var found = await Task.Run(() => account.ContactsAsync(batch, token), token);
+                    token.ThrowIfCancellationRequested();
+                    if (found.Contacts.Count > 0 && contacts && peer == null) Render();
+                }
+                if (!token.IsCancellationRequested) await SaveLocal();
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex) { TraceLog.Write("contact list lookup=" + CheckFailure(ex)); }
+            finally
+            {
+                pendingNames.Clear();
+                readingNames = false;
+                featureBusy--;
+            }
+        }
 
         private void ShowProfile(string id, string sourceRoom = null, Action back = null)
         {
@@ -73,6 +124,15 @@ namespace WeChat
                         panel.Children.Add(bio);
                     }
                 }
+                var kind = PeerClassifier.Classify(id, person);
+                if (!mine && person?.OrdinaryFriend == true)
+                {
+                    if (person.Blocked == true) panel.Children.Add(LabelText("已加入黑名单", 14, true));
+                    if (person.Starred == true) labels.Children.Add(LabelText("★ 星标朋友", 13, true));
+                    panel.Children.Add(CommandButton("设置备注", () => EditRemark(person, refresh)));
+                }
+                if (mine || kind == PeerKind.Personal && !id.Contains("@") && id != Helper)
+                    panel.Children.Add(CommandButton("朋友圈", () => ShowAlbum(id, refresh)));
                 if (context != null && !mine && sourceRoom == peer && context.Members.ContainsKey(id))
                     panel.Children.Add(CommandButton("@ " + name, () => { CloseDetail(); AddMention(id, name); }, true));
                 if (!mine)
@@ -91,7 +151,6 @@ namespace WeChat
                         panel.Children.Add(LabelText("群主    " + (client.Mail.MemberLabel(roster, roster.Owner) ??
                             (roster.Owner == client.Mail.Account ? "我" : "群成员")), 14, true));
                 }
-                var kind = PeerClassifier.Classify(id, person);
                 if (!mine && id != Helper && sourceRoom == null && (kind == PeerKind.Group || kind == PeerKind.Personal))
                 {
                     panel.Children.Add(LabelText("会话设置", 17));
@@ -104,6 +163,13 @@ namespace WeChat
                         button.HorizontalContentAlignment = HorizontalAlignment.Left;
                         panel.Children.Add(button);
                     }
+                }
+                if (!mine && person?.OrdinaryFriend == true)
+                {
+                    panel.Children.Add(LabelText("朋友设置", 17));
+                    panel.Children.Add(FriendButton(person, FriendOption.Star, status, token, refresh));
+                    panel.Children.Add(CommandButton("朋友权限", () => FriendPermissions(id, refresh)));
+                    panel.Children.Add(FriendButton(person, FriendOption.Block, status, token, refresh));
                 }
                 panel.Children.Add(status);
             };

@@ -94,18 +94,74 @@ namespace WeChat
             }
         }
 
+        // Phones running the original Windows 10 release only display one
+        // frame. Also flatten oversized animations to keep their frame buffers
+        // within the memory budget of a 32-bit phone.
+        private static async Task<byte[]> PosterBytes(BitmapDecoder decoder, int edge)
+        {
+            double scale = Math.Min(1, (double)edge / Math.Max(decoder.PixelWidth, decoder.PixelHeight));
+            uint w = Math.Max(1, (uint)Math.Round(decoder.PixelWidth * scale));
+            uint h = Math.Max(1, (uint)Math.Round(decoder.PixelHeight * scale));
+            var t = new BitmapTransform { ScaledWidth = w, ScaledHeight = h };
+            var pixels = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight, t,
+                ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.DoNotColorManage);
+            using (var png = new InMemoryRandomAccessStream())
+            {
+                var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, png);
+                encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight, w, h, 96, 96, pixels.DetachPixelData());
+                await encoder.FlushAsync();
+                return await Bytes(png, 1024 * 1024 * 16);
+            }
+        }
+
+        private static async Task<BitmapImage> Poster(BitmapDecoder decoder, int edge)
+        {
+            using (var stream = await StreamOf(await PosterBytes(decoder, edge)))
+            {
+                var bitmap = new BitmapImage();
+                await bitmap.SetSourceAsync(stream);
+                return bitmap;
+            }
+        }
+
+        internal static async Task<byte[]> StickerPoster(byte[] bytes)
+        {
+            AccountClient.StickerFormat(bytes);
+            using (var stream = await StreamOf(bytes))
+            {
+                var decoder = await BitmapDecoder.CreateAsync(stream);
+                Check(decoder);
+                return bytes.Length <= 512 * 1024 ? bytes : await PosterBytes(decoder, 240);
+            }
+        }
+
         internal static async Task<BitmapImage> Preview(byte[] bytes, int edge = 2048)
         {
             using (var memory = await StreamOf(bytes))
             {
                 var decoder = await BitmapDecoder.CreateAsync(memory);
                 Check(decoder);
+                bool multi = decoder.FrameCount > 1;
+                if (multi && (decoder.FrameCount > 180 ||
+                    (long)decoder.PixelWidth * decoder.PixelHeight * decoder.FrameCount > (edge <= 400 ? 3000000 : 8000000) ||
+                    !Windows.Foundation.Metadata.ApiInformation.IsPropertyPresent(
+                        "Windows.UI.Xaml.Media.Imaging.BitmapImage", "IsAnimatedBitmap")))
+                    return await Poster(decoder, edge);
                 var bitmap = new BitmapImage();
                 if (decoder.PixelWidth >= decoder.PixelHeight) bitmap.DecodePixelWidth = Math.Min(edge, (int)decoder.PixelWidth);
                 else bitmap.DecodePixelHeight = Math.Min(edge, (int)decoder.PixelHeight);
                 memory.Seek(0);
-                await bitmap.SetSourceAsync(memory);
-                return bitmap;
+                try
+                {
+                    await bitmap.SetSourceAsync(memory);
+                    Require(bitmap.PixelWidth > 0 && bitmap.PixelHeight > 0, "图片无法解码");
+                    return bitmap;
+                }
+                catch (Exception) when (multi)
+                {
+                    memory.Seek(0);
+                    return await Poster(await BitmapDecoder.CreateAsync(memory), edge);
+                }
             }
         }
 

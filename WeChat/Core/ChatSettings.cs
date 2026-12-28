@@ -131,7 +131,10 @@ namespace WeChat.Core
                 Mail.UpdateContact(contact);
                 return Mail.FindContact(id);
             }
-            return (await ContactsAsync(new[] { id }, ct).ConfigureAwait(false)).Contacts.SingleOrDefault();
+            var lookup = await ContactsAsync(new[] { id }, ct).ConfigureAwait(false);
+            if (lookup.Results.Count > 0 && lookup.Results[0] != 0)
+                throw new ServiceException(lookup.Results[0]);
+            return lookup.Contacts.SingleOrDefault();
         }
 
         // One explicit UI gesture, a fresh exact lookup, and at most one submission
@@ -146,16 +149,7 @@ namespace WeChat.Core
                 Require(contact != null, "无法取得会话最新设置");
                 var requests = contact.Changes(setting, on);
                 foreach (var request in requests)
-                {
-                    var reply = new Proto(await Call(681, "oplog", request, ct).ConfigureAwait(false));
-                    int code = reply.Int32(1);
-                    if (code != 0) throw new ServiceException(code);
-                    var ret = reply.Child(2);
-                    var values = ret.Numbers(2).Take(2).ToList();
-                    Require(ret.UInt(1) == 1 && values.Count == 1, "会话设置回执数量不符");
-                    int item = unchecked((int)values[0]);
-                    if (item != 0) throw new ServiceException(item);
-                }
+                    await WriteContact(request, ct).ConfigureAwait(false);
                 if (requests.Count == 0) return true;
                 return (await ProfileAsync(id, ct).ConfigureAwait(false))?.Setting(setting) == on;
             }

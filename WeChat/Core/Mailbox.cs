@@ -95,7 +95,8 @@ namespace WeChat.Core
         private readonly Dictionary<string, RoomRoster> rooms = new Dictionary<string, RoomRoster>();
         private readonly LinkedList<string> recentRooms = new LinkedList<string>();
         private readonly List<SyncCommand> pending = new List<SyncCommand>();
-        private byte[] cursor = Proto.Empty;
+        private byte[] cursor = Proto.Empty, contactCursor = Proto.Empty;
+        internal byte[] ContactCursor { get { lock (gate) return (byte[])contactCursor.Clone(); } }
         private int pendingBytes;
 
         public string Account { get; }
@@ -191,6 +192,16 @@ namespace WeChat.Core
             return SenderName(message) + "：" + message.Preview;
         }
 
+        internal int ContactCount { get { lock (gate) return contacts.Count; } }
+
+        internal IReadOnlyList<Contact> EmptyPinnedOrFolded()
+        {
+            lock (gate)
+                return contacts.Values.Where(c => (c.Pinned == true || c.Folded == true) &&
+                    c.Id != Account && (!chats.ContainsKey(c.Id) || chats[c.Id].Latest == null))
+                    .OrderByDescending(c => c.Pinned == true).ThenBy(c => c.DisplayName).ToList();
+        }
+
         public IReadOnlyList<Contact> Contacts(string query = "")
         {
             lock (gate)
@@ -272,13 +283,18 @@ namespace WeChat.Core
         public SyncPage Apply(byte[] response, byte[] expectedCursor, bool live = true, bool deferInvalid = false)
             => ApplyPage(response, expectedCursor, live, deferInvalid, false);
 
-        internal SyncPage ApplyPage(byte[] response, byte[] expectedCursor, bool live, bool deferInvalid, bool replay)
+        internal SyncPage ApplyPage(byte[] response, byte[] expectedCursor, bool live, bool deferInvalid, bool replay,
+            bool contactStream = false, byte[] contactRequestCursor = null)
         {
-            var page = new SyncPage(response, expectedCursor);
+            // Manual refresh requests start from zero. Compare with the sent
+            // position for progress, but preserve the last committed cursor on failure.
+            var page = contactStream ? new SyncPage(new Proto(response), contactRequestCursor ?? expectedCursor) :
+                new SyncPage(response, expectedCursor);
             var updates = new List<Action>();
             var deferred = new List<SyncCommand>();
             foreach (var cmd in page.Commands)
             {
+                int type = 0;
                 try
                 {
                     // Historical contacts and read markers must not override the current account state.
@@ -295,7 +311,7 @@ namespace WeChat.Core
                             break;
                         case 5:
                             var raw = new Proto(cmd.Payload);
-                            int type = raw.Int32(4);
+                            type = raw.Int32(4);
                             if (type == 51)
                             {
                                 if (replay) continue;
@@ -313,13 +329,32 @@ namespace WeChat.Core
                             var message = new ChatMessage(raw, Account);
                             if (type == 10002)
                             {
-                                var recall = message.ParseRecall(raw, Account);
-                                if (recall == null) deferred.Add(cmd);
-                                else updates.Add(() => Get(recall.Peer).Recall(recall));
+                                var root = ChatMessage.Xml(message.Body, 1024 * 1024, 20000);
+                                var recall = message.ParseRecall(raw, Account, root);
+                                if (recall != null)
+                                {
+                                    page.Recalled++;
+                                    updates.Add(() => Get(recall.Peer).Recall(recall));
+                                }
+                                else
+                                {
+                                    var notice = message.Notice(root, this);
+                                    if (notice == null)
+                                    {
+                                        page.OtherControls++;
+                                        deferred.Add(cmd);
+                                    }
+                                    else
+                                    {
+                                        page.Notices++;
+                                        updates.Add(() => Get(notice.Peer).Add(notice, false));
+                                    }
+                                }
                             }
                             else
                             {
                                 Proto.Require(message.ServerId != 0, "No server message ID");
+                                page.Messages++;
                                 updates.Add(() => Get(message.Peer).Add(message, live));
                             }
                             break;
@@ -330,14 +365,14 @@ namespace WeChat.Core
                     e is System.IO.InvalidDataException || e is System.Text.DecoderFallbackException))
                 {
                     // Keep unrecognized payloads out of the projection. Never apply a partial control.
-                    page.Invalid++;
-                    if (e is System.IO.InvalidDataException && e.Message == "XML too complex") page.ComplexXml++;
+                    page.Failure(cmd.Id, type, e);
                     deferred.Add(cmd);
                 }
             }
             lock (gate)
             {
-                if (!replay && !cursor.SequenceEqual(expectedCursor)) throw new InvalidOperationException("Stale sync page");
+                var position = contactStream ? contactCursor : cursor;
+                if (!replay && !position.SequenceEqual(expectedCursor)) throw new InvalidOperationException("Stale sync page");
                 foreach (var update in updates) update();
                 page.Deferred = deferred.Count;
                 if (replay)
@@ -353,8 +388,9 @@ namespace WeChat.Core
                 while (pendingBytes > Proto.MaxBytes || pending.Count - expired > 65536)
                     pendingBytes -= pending[expired++].Payload.Length;
                 if (expired > 0) pending.RemoveRange(0, expired);
-                if (updates.Count != 0 || !cursor.SequenceEqual(page.Cursor)) revision++;
-                cursor = (byte[])page.Cursor.Clone();
+                if (updates.Count != 0 || !position.SequenceEqual(page.Cursor)) revision++;
+                if (contactStream) contactCursor = (byte[])page.Cursor.Clone();
+                else cursor = (byte[])page.Cursor.Clone();
             }
             return page;
         }

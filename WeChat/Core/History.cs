@@ -11,7 +11,7 @@ namespace WeChat.Core
     {
         internal bool Matches(string query, HistoryFilter filter = HistoryFilter.All)
         {
-            if (filter == HistoryFilter.Pictures && Type != 3 && Type != 43 && Type != 47 ||
+            if (filter == HistoryFilter.Pictures && Type != 3 && Type != 43 && !IsSticker ||
                 filter == HistoryFilter.Files && Subtype != 6 ||
                 filter == HistoryFilter.Links && Card?.Link == null ||
                 filter == HistoryFilter.Voice && Type != 34 ||
@@ -68,6 +68,7 @@ namespace WeChat.Core
             if (Pinned.HasValue) p.UInt(13, Pinned.Value ? 1u : 0u);
             if (Muted.HasValue) p.UInt(14, Muted.Value ? 1u : 0u);
             if (Folded.HasValue) p.UInt(15, Folded.Value ? 1u : 0u);
+            if (HasFlags) p.UInt(16, FlagMask).UInt(17, Flags);
             return p.Build();
         }
 
@@ -83,6 +84,7 @@ namespace WeChat.Core
             if (p.Has(13)) Pinned = p.UInt(13) == 1;
             if (p.Has(14)) { Muted = p.UInt(14) == 1; hasRoomSetting = ChatMessage.Group(Id); }
             if (p.Has(15)) Folded = p.UInt(15) == 1;
+            if (p.Has(16)) { HasFlags = true; FlagMask = p.UInt32(16); Flags = p.UInt32(17) & FlagMask; }
         }
     }
 
@@ -103,6 +105,7 @@ namespace WeChat.Core
         }
         internal long Revision { get { lock (gate) return revision; } }
         internal bool HistoryLimited { get; private set; }
+        internal bool NeedsContactFlags { get; private set; }
         public int MessageCount { get { lock (gate) return chats.Sum(c => c.Value.Messages.Count); } }
 
         public IReadOnlyList<ChatMessage> Search(string query, string peer = null,
@@ -179,13 +182,20 @@ namespace WeChat.Core
                     p.Bytes(5, data);
                 }
                 available += 2 * 1024 * 1024;
-                foreach (var person in contacts.Values.OrderByDescending(x => active.Contains(x.Id)).Take(10000))
+                int savedContacts = 0;
+                foreach (var person in contacts.Values.OrderByDescending(x => active.Contains(x.Id) || x.Pinned == true ||
+                    x.Folded == true || x.Starred == true || x.Blocked == true).Take(10000))
                 {
                     var data = person.Archive();
                     if (data.Length + 8 > available) continue;
                     p.Bytes(6, data);
+                    savedContacts++;
                     available -= data.Length + 8;
                 }
+                // Cursor version 2 includes relationship and privacy flags. An
+                // older cache needs one full contact pass, even if names exist.
+                if (savedContacts == contacts.Count) p.Bytes(9, contactCursor).UInt(10, 2);
+                if (!NeedsContactFlags) p.UInt(11, 1);
                 // Cache names only, never use an old membership list for permissions or mentions.
                 available += 512 * 1024;
                 foreach (var chat in chats.Where(x => active.Contains(x.Key) && ChatMessage.Group(x.Key)).Take(500))
@@ -217,11 +227,14 @@ namespace WeChat.Core
             Require(p.UInt(1) == 1 && p.Text(2) == account, "本机聊天记录与当前账号不符");
             var box = new Mailbox(account) { cursor = p.Bytes(3), HistoryLimited = p.Optional(7) == 1 };
             if (box.cursor.Length != 0) SyncPage.Merge(Empty, box.cursor, false);
+            box.contactCursor = p.Optional(10) == 2 ? p.MaybeBytes(9) ?? Empty : Empty;
+            SyncPage.CheckContactCursor(box.contactCursor);
             foreach (var raw in p.Items(6))
             {
                 var person = new Contact(raw);
                 box.contacts.Add(person.Id, person);
             }
+            box.NeedsContactFlags = p.Optional(11) != 1 && box.contacts.Values.Any(c => !c.HasFlags);
             foreach (var raw in p.Items(8))
             {
                 var group = new Proto(raw);

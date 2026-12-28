@@ -14,7 +14,7 @@ namespace WeChat
 {
     public sealed partial class MainPage
     {
-        private readonly CdnHttp cdn = new CdnHttp();
+        private readonly ICdnTransport cdn;
         private bool picking;
 
         private async void PickAttachment(bool picture)
@@ -34,15 +34,19 @@ namespace WeChat
                     foreach (string ext in new[] { ".jpg", ".jpeg", ".png", ".bmp", ".gif" }) picker.FileTypeFilter.Add(ext);
                 }
                 else picker.FileTypeFilter.Add("*");
-                var file = await picker.PickSingleFileAsync();
+                StorageFile file;
+                if (picture)
+                {
+                    var selected = await picker.PickMultipleFilesAsync();
+                    if (selected == null || selected.Count == 0 || token.IsCancellationRequested ||
+                        destination != peer || Modal) return;
+                    if (selected.Count > 1) { await ConfirmPhotos(selected); return; }
+                    file = selected[0];
+                }
+                else file = await picker.PickSingleFileAsync();
                 if (file == null || token.IsCancellationRequested || destination != peer) return;
                 SendStatus.Text = picture ? "正在处理图片…" : "正在读取文件…";
-                byte[] payload;
-                using (var stream = await file.OpenReadAsync())
-                {
-                    Proto.Require(stream.Size > 0 && stream.Size <= CdnChannel.Limit - 17, "请选择小于 25 MB 的非空文件");
-                    payload = await PhotoTools.Bytes(stream, CdnChannel.Limit - 17);
-                }
+                byte[] payload = await AttachmentBytes(file);
                 var photo = picture ? await Task.Run(() => PhotoTools.Prepare(payload), token) : null;
                 token.ThrowIfCancellationRequested();
                 if (destination != peer || Modal) return;
@@ -53,15 +57,58 @@ namespace WeChat
             finally { picking = false; featureBusy--; }
         }
 
-        private async Task ConfirmAttachment(string name, byte[] payload, PhotoUpload photo)
+        private async void PickSticker()
+        {
+            if (picking || sending || peer == null || !Modal || lifetime.IsCancellationRequested) return;
+            var token = detailSource.Token;
+            var destination = peer;
+            picking = true;
+            featureBusy++;
+            try
+            {
+                var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.PicturesLibrary,
+                    ViewMode = PickerViewMode.Thumbnail };
+                foreach (var ext in new[] { ".gif", ".png", ".jpg", ".jpeg" }) picker.FileTypeFilter.Add(ext);
+                var file = await picker.PickSingleFileAsync();
+                if (file == null || token.IsCancellationRequested || destination != peer) return;
+                var bytes = await AttachmentBytes(file);
+                token.ThrowIfCancellationRequested();
+                var poster = await Task.Run(() => PhotoTools.StickerPoster(bytes), token);
+                token.ThrowIfCancellationRequested();
+                if (destination == peer) await ConfirmAttachment(PhotoTools.SafeName(file.Name), bytes, null, poster);
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception ex)
+            {
+                if (peer != destination || lifetime.IsCancellationRequested) return;
+                if (!token.IsCancellationRequested) CloseDetail();
+                SendStatus.Text = "无法读取表情 · " + Error(ex);
+            }
+            finally { picking = false; featureBusy--; }
+        }
+
+        private async Task ConfirmAttachment(string name, byte[] payload, PhotoUpload photo, byte[] stickerPoster = null)
         {
             var destination = peer;
+            bool sticker = stickerPoster != null;
+            var origin = detailSource;
+            var stickerImage = sticker ? await PhotoTools.Preview(payload, 360) : null;
+            if (lifetime.IsCancellationRequested || peer != destination || sending ||
+                sticker && (!Modal || detailSource != origin)) return;
             var panel = new StackPanel { Margin = new Thickness(16, 12, 16, 24), MaxWidth = 560 };
-            var token = ShowDetail(photo == null ? "发送文件" : "发送图片", new ScrollViewer { Content = panel });
+            var token = ShowDetail(sticker ? "发送表情" : photo == null ? "发送文件" : "发送图片",
+                new ScrollViewer { Content = panel });
             SendStatus.Text = "";
             panel.Children.Add(LabelText("发给    " + Display(destination), 19));
             var original = new CheckBox { Content = "发送原图  " + MessageCard.FileSize(payload.Length) };
-            if (photo != null)
+            if (sticker)
+            {
+                panel.Children.Add(new Image { Source = stickerImage, Height = 152, MaxWidth = 200,
+                    Stretch = Windows.UI.Xaml.Media.Stretch.Uniform, Margin = new Thickness(0, 12, 0, 12) });
+                panel.Children.Add(LabelText(name + "  ·  " + MessageCard.FileSize(payload.Length), 15));
+                panel.Children.Add(LabelText("将按原文件发送表情，保留 GIF 动画和文件中的附加信息。", 13, true));
+            }
+            else if (photo != null)
             {
                 var preview = new Image { MaxHeight = 230, Stretch = Windows.UI.Xaml.Media.Stretch.Uniform,
                     Margin = new Thickness(0, 10, 0, 10) };
@@ -71,6 +118,28 @@ namespace WeChat
                 panel.Children.Add(LabelText("标准图片  " + MessageCard.FileSize(photo.Standard.Length), 14, true));
                 panel.Children.Add(original);
                 panel.Children.Add(LabelText("标准图片会转成 JPEG。原图可能包含拍摄位置等信息。", 13, true));
+                if (PhotoTools.Extension(payload) == ".gif")
+                {
+                    panel.Children.Add(LabelText("标准图片只保留 GIF 首帧。要保留动画，可改发表情。", 13, true));
+                    if (payload.Length <= MessageCard.StickerLimit)
+                    {
+                        var alternate = CommandButton("改为发送表情", () => { });
+                        alternate.Click += async (s, e) =>
+                        {
+                            if (token.IsCancellationRequested || sending || peer != destination) return;
+                            alternate.IsEnabled = false;
+                            try
+                            {
+                                var poster = await Task.Run(() => PhotoTools.StickerPoster(payload), token);
+                                if (!token.IsCancellationRequested && !sending)
+                                    await ConfirmAttachment(name, payload, null, poster);
+                            }
+                            catch (OperationCanceledException) { }
+                            catch (Exception ex) { if (!token.IsCancellationRequested) alternate.Content = Error(ex); }
+                        };
+                        panel.Children.Add(alternate);
+                    }
+                }
             }
             else panel.Children.Add(LabelText(name + "    " + MessageCard.FileSize(payload.Length), 16));
             var info = LabelText("", 14, true);
@@ -105,7 +174,12 @@ namespace WeChat
                 });
                 try
                 {
-                    if (photo == null)
+                    if (sticker)
+                    {
+                        var sent = await Task.Run(() => client.SendStickerAsync(destination, payload, stickerPoster, ct, progress), ct);
+                        if (sent.InlineData != payload) CachePreview(sent, payload, true);
+                    }
+                    else if (photo == null)
                         await Task.Run(() => client.SendFileAsync(destination, name, payload, cdn, ct, progress), ct);
                     else
                     {
@@ -127,6 +201,18 @@ namespace WeChat
                     SetSending(false);
                 }
             };
+        }
+
+        private async Task ForwardSticker(string destination, ChatMessage item, CancellationToken ct)
+        {
+            var saved = CachedPreview(item);
+            byte[] bytes = saved?.FullSticker == true ? saved.Bytes :
+                StickerData.IsComplete(item.Card, item.InlineData) ? item.InlineData :
+                await media.Emoji(item.Card, ct);
+            var poster = await Task.Run(() => PhotoTools.StickerPoster(bytes), ct);
+            Proto.Require(client.Mail.Available(item), "原消息已撤回");
+            var sent = await Task.Run(() => client.SendStickerAsync(destination, bytes, poster, ct), ct);
+            if (sent.InlineData != bytes) CachePreview(sent, bytes, true);
         }
 
         private async Task ForwardAttachment(string destination, ChatMessage message, CancellationToken token)
@@ -162,7 +248,7 @@ namespace WeChat
             panel.Children.Add(bar);
             panel.Children.Add(hint);
             panel.Children.Add(CommandButton("返回聊天", () => CloseDetail()));
-            var token = ShowDetail(item.Card.Kind, new ScrollViewer { Content = panel });
+            var token = ShowDetail(item.Card.Kind, new ScrollViewer { Content = panel }, message: item);
             featureBusy++;
             var progress = new Progress<int>(value =>
             {
@@ -179,16 +265,21 @@ namespace WeChat
                     original = true;
                 }
                 byte[] data;
-                if (item.Type == 47)
+                if (item.IsSticker)
                 {
-                    if (item.InlineData?.Length > 0 && item.Card.Link == null)
+                    var cached = CachedPreview(item);
+                    if (cached?.FullSticker == true) data = cached.Bytes;
+                    else if (StickerData.IsComplete(item.Card, item.InlineData)) data = item.InlineData;
+                    else if (item.Card.HasSticker)
                     {
-                        ShowThumbnail(item);
-                        return;
+                        data = await media.Emoji(item.Card, token);
+                        token.ThrowIfCancellationRequested();
+                        CachePreview(item, data, true);
                     }
-                    data = await media.Emoji(item.Card, token);
+                    else if (!save) { ShowThumbnail(item); return; }
+                    else data = await ThumbnailBytes(item, token);
                 }
-                else if (item.Type == 3 && mediaRef?.Valid != true && item.InlineData?.Length > 0 && !save)
+                else if (item.Type == 3 && mediaRef?.Valid != true && !save)
                 {
                     ShowThumbnail(item);
                     return;
@@ -221,14 +312,35 @@ namespace WeChat
                 name.Text = "无法打开" + item.Card.Kind;
                 bar.Visibility = Visibility.Collapsed;
                 hint.Text = Error(ex);
-                if ((item.Type == 3 || item.Type == 47) && item.InlineData?.Length > 0 && !save)
-                    panel.Children.Add(CommandButton("查看消息内缩略图", () => ShowThumbnail(item)));
+                if ((item.Type == 3 || item.IsSticker) && !save &&
+                    (item.InlineData?.Length > 0 || item.Card.Thumbnail?.Valid == true || CachedPreview(item) != null))
+                    panel.Children.Add(CommandButton("查看缩略图", () => ShowThumbnail(item)));
                 if (item.Type == 3 && !original && item.Card.Original?.Valid == true)
                     panel.Children.Add(CommandButton("尝试下载原图", () => DownloadMedia(item, save, true)));
-                if (item.Type == 3 && item.Card.Thumbnail?.Valid == true)
-                    panel.Children.Add(CommandButton("下载缩略图", () => ShowThumbnail(item)));
+                panel.Children.Add(CommandButton("重试", () => DownloadMedia(item, save, original)));
             }
             finally { featureBusy--; }
+        }
+
+        private async Task<byte[]> ThumbnailBytes(ChatMessage item, CancellationToken token)
+        {
+            var cached = CachedPreview(item);
+            if (cached != null) return cached.Bytes;
+            if (item.InlineData?.Length > 0)
+            {
+                try
+                {
+                    await PhotoTools.Preview(item.InlineData, 380);
+                    token.ThrowIfCancellationRequested();
+                    return item.InlineData;
+                }
+                catch (Exception) when (item.Card.Thumbnail?.Valid == true) { token.ThrowIfCancellationRequested(); }
+            }
+            var account = client;
+            Proto.Require(item.Card.Thumbnail?.Valid == true, "没有可用的缩略图");
+            var small = await Task.Run(() => account.FetchAsync(item, item.Card.Thumbnail, cdn, token, null), token);
+            token.ThrowIfCancellationRequested();
+            return small;
         }
 
         private async void ShowThumbnail(ChatMessage item)
@@ -236,12 +348,11 @@ namespace WeChat
             if (sending || !client.Mail.Available(item)) return;
             var note = LabelText("正在读取缩略图…");
             note.Margin = new Thickness(14);
-            var token = ShowDetail("缩略图", note);
+            var token = ShowDetail("缩略图", note, message: item);
             featureBusy++;
             try
             {
-                var data = item.InlineData?.Length > 0 ? item.InlineData :
-                    await Task.Run(() => client.FetchAsync(item, item.Card.Thumbnail, cdn, token, null), token);
+                var data = await ThumbnailBytes(item, token);
                 token.ThrowIfCancellationRequested();
                 await PresentImage(item, data, false, token, true);
             }
@@ -250,10 +361,8 @@ namespace WeChat
             finally { featureBusy--; }
         }
 
-        private async Task PresentImage(ChatMessage item, byte[] bytes, bool original, CancellationToken ct, bool thumb = false)
+        private static ScrollViewer ZoomImage(Windows.UI.Xaml.Media.Imaging.BitmapImage bitmap)
         {
-            var bitmap = await PhotoTools.Preview(bytes);
-            ct.ThrowIfCancellationRequested();
             var image = new Image { Source = bitmap, Stretch = Windows.UI.Xaml.Media.Stretch.Uniform };
             var canvas = new Grid { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
             canvas.Children.Add(image);
@@ -263,6 +372,21 @@ namespace WeChat
                 Background = Brush(18, 20, 20) };
             zoom.SizeChanged += (s, e) => { canvas.Width = e.NewSize.Width; canvas.Height = e.NewSize.Height; };
             image.DoubleTapped += (s, e) => { zoom.ChangeView(null, null, zoom.ZoomFactor > 1.1 ? 1f : 2f); e.Handled = true; };
+            return zoom;
+        }
+
+        private async Task PresentImage(ChatMessage item, byte[] bytes, bool original, CancellationToken ct, bool thumb = false)
+        {
+            var bitmap = await PhotoTools.Preview(bytes);
+            ct.ThrowIfCancellationRequested();
+            Proto.Require(client.Mail.Available(item), "消息已撤回");
+            foreach (var slot in previews.Where(slot => slot.Item == item && slot.Failed))
+            {
+                slot.Failed = false;
+                slot.Hint.Visibility = Visibility.Collapsed;
+                slot.Picture.Source = bitmap;
+            }
+            var zoom = ZoomImage(bitmap);
             var root = new Grid();
             root.RowDefinitions.Add(new RowDefinition());
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -270,13 +394,15 @@ namespace WeChat
             var footer = new StackPanel { Margin = new Thickness(14, 4, 14, 8) };
             Grid.SetRow(footer, 1);
             root.Children.Add(footer);
-            var info = LabelText(MessageCard.FileSize(bytes.Length) + "   ·   双击或双指缩放", 13, true);
+            bool converted = original && item.Card.Original?.Length > 0 && item.Card.Original.Length != bytes.Length;
+            var info = LabelText(MessageCard.FileSize(bytes.Length) + "   ·   双击或双指缩放" +
+                (converted ? "\n微信返回了转换后的 JPEG，与原文件大小不同。" : ""), 13, true);
             footer.Children.Add(info);
             if (!original && item.Card.Original?.Valid == true)
                 footer.Children.Add(CommandButton("查看原图  " + MessageCard.FileSize(item.Card.Original.Length),
                     () => DownloadMedia(item, false, true)));
-            ShowDetail(thumb ? "缩略图" : original ? "原图" : item.Card.Kind, root, null, "保存",
-                async () => await SaveMedia(item, bytes, info, detailSource.Token));
+            ShowDetail(thumb ? "缩略图" : converted ? "高清图片" : original ? "原图" : item.Card.Kind, root, null, "保存",
+                async () => await SaveMedia(item, bytes, info, detailSource.Token), item);
         }
 
         private async Task PresentVideo(ChatMessage item, byte[] data, CancellationToken ct)
@@ -292,7 +418,7 @@ namespace WeChat
             info.VerticalAlignment = VerticalAlignment.Top;
             root.Children.Add(info);
             video.MediaFailed += (s, e) => info.Text = "设备无法播放此视频，可另存为。";
-            ShowDetail("视频", root, null, "保存", async () => await SaveMedia(item, data, info, detailSource.Token));
+            ShowDetail("视频", root, null, "保存", async () => await SaveMedia(item, data, info, detailSource.Token), item);
             detailCleanup = () => { video.Stop(); video.Source = null; stream.Dispose(); };
             video.SetSource(stream, "video/mp4");
             video.Play();
@@ -309,10 +435,11 @@ namespace WeChat
                 if (extension.Length < 2 || extension.Length > 16 ||
                     !extension.Skip(1).All(c => char.IsLetterOrDigit(c))) extension = ".bin";
                 var save = new FileSavePicker { SuggestedFileName = Path.GetFileNameWithoutExtension(name),
-                    SuggestedStartLocation = item.Type == 3 ? PickerLocationId.PicturesLibrary : PickerLocationId.DocumentsLibrary };
+                    SuggestedStartLocation = item.Type == 3 || item.IsSticker ? PickerLocationId.PicturesLibrary : PickerLocationId.DocumentsLibrary };
                 save.FileTypeChoices.Add(extension.Substring(1).ToUpperInvariant() + " 文件", new List<string> { extension });
                 var file = await save.PickSaveFileAsync();
                 if (file == null || token.IsCancellationRequested) { hint.Text = "已取消保存"; return; }
+                Proto.Require(client.Mail.Available(item), "消息已撤回或更新");
                 await FileIO.WriteBytesAsync(file, data);
                 hint.Text = "已保存 " + file.Name;
                 if (new[] { ".pdf", ".txt", ".jpg", ".jpeg", ".png", ".gif", ".mp4", ".wav", ".mp3" }.Contains(file.FileType.ToLowerInvariant()) &&

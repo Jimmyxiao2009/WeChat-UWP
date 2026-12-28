@@ -19,6 +19,10 @@
             <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
             <Setter Property="Padding" Value="0"/>
         </Style>
+        <DataTemplate x:Key="PostTemplate">
+            <Border Loaded="Post_Loaded" Unloaded="Post_Unloaded" DataContextChanged="Post_Changed"
+                    Background="White" BorderBrush="#E5EDE8" BorderThickness="0,0,0,1"/>
+        </DataTemplate>
         <DataTemplate x:Key="Thread">
             <Grid Background="White">
                 <Grid Background="#EFF5F1" Visibility="{Binding Pinned}"/>
@@ -67,11 +71,18 @@
             </Grid.ColumnDefinitions>
             <Button x:Name="Back" Content="&#xE72B;" FontFamily="Segoe MDL2 Assets" Click="Back_Click"
                     Visibility="Collapsed" Background="Transparent" Foreground="White" Height="48" Width="48"/>
-            <TextBlock x:Name="Title" Tapped="Title_Tapped" Grid.Column="1" Text="微信" Margin="8,0,4,0" FontSize="17"
-                       Foreground="White" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+            <Grid Tapped="Title_Tapped" Grid.Column="1" Margin="6,0,6,0" HorizontalAlignment="Left" Background="Transparent">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBlock x:Name="Title" Text="微信" FontSize="17" Foreground="White" VerticalAlignment="Center"
+                           TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="MemberCount" Grid.Column="1" Visibility="Collapsed" FontSize="14" Margin="4,2,1,0"
+                           Foreground="White" VerticalAlignment="Center"/>
+            </Grid>
             <StackPanel Grid.Column="2" Orientation="Horizontal" VerticalAlignment="Center">
                 <FontIcon x:Name="PinIcon" Glyph="&#xE718;" Visibility="Collapsed" Foreground="White" FontSize="14" AutomationProperties.Name="置顶"/>
                 <FontIcon x:Name="MuteIcon" Glyph="&#xE74F;" Visibility="Collapsed" Foreground="White" FontSize="14" Margin="5,0,0,0" AutomationProperties.Name="免打扰"/>
+                <Button x:Name="SyncThread" Content="&#xE72C;" Style="{StaticResource Bar}" Visibility="Collapsed"
+                        Width="44" Click="SyncThread_Click" AutomationProperties.Name="同步消息" ToolTipService.ToolTip="同步消息"/>
             </StackPanel>
             <Button Grid.Column="3" x:Name="Action" Foreground="White" Background="Transparent"
                     Content="网络检测" Click="Action_Click" Height="48" Margin="0,0,6,0"/>
@@ -91,7 +102,7 @@
                 <Button x:Name="LoginButton" Content="获取登录二维码" Click="Login_Click" Style="{StaticResource Primary}"/>
                 <Button x:Name="Forget" Content="清除本机登录状态和记录" Click="Forget_Click" Visibility="Collapsed"
                         HorizontalAlignment="Center" Style="{StaticResource Quiet}"/>
-                <TextBlock Text="非官方测试版 · 1.0.0.3&#xA;仅限本人设备使用。退出本机将清除保存的记录。"
+                <TextBlock Text="非官方测试版 · 1.0.0.4&#xA;仅限本人设备使用。退出本机将清除保存的记录。"
                            TextAlignment="Center" TextWrapping="Wrap" FontSize="12" Foreground="#536962" Margin="0,20,0,0"/>
             </StackPanel>
         </ScrollViewer>
@@ -151,6 +162,7 @@
                 <PivotItem Header="通讯录" Margin="0">
                     <Grid>
                         <ListView x:Name="AddressBook" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Row_Click"
+                                  ContainerContentChanging="AddressBook_Changing"
                                   ItemContainerStyle="{StaticResource ThreadItem}" ItemTemplate="{StaticResource Thread}"/>
                         <TextBlock x:Name="NoPeople" Foreground="#536962" Text="这个分类暂无联系人"
                                    HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
@@ -181,6 +193,8 @@
                                 </StackPanel>
                             </Grid>
                             <Button Content="个人资料" Click="Self_Click" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,0"/>
+                            <Button Content="星标朋友" Click="Starred_Click" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,0"/>
+                            <Button Content="通讯录黑名单" Click="Blocked_Click" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,0"/>
                             <StackPanel Background="White" Padding="16,12" Margin="0,6,0,0">
                                 <TextBlock Text="聊天记录" FontSize="18"/>
                                 <TextBlock x:Name="ArchiveInfo" TextWrapping="Wrap" Margin="0,6,0,8" Foreground="#536962"/>
@@ -188,11 +202,13 @@
                                 <Button x:Name="CatchUp" Content="补同步漫游消息" Click="CatchUp_Click" HorizontalAlignment="Stretch" Margin="0,8,0,0"/>
                                 <TextBlock Text="仅补入微信服务器当前提供的记录。不会覆盖本机历史。" Foreground="#60726B" FontSize="13" TextWrapping="Wrap" Margin="0,8,0,0"/>
                                 <TextBlock x:Name="ReplayStatus" TextWrapping="Wrap" Foreground="#126C50" Margin="0,4,0,0"/>
+                                <Button x:Name="SyncPeopleButton" Content="同步联系人和会话设置" Click="SyncPeople_Click" Margin="0,8,0,4" HorizontalAlignment="Stretch"/>
+                                <TextBlock x:Name="ContactInfo" TextWrapping="Wrap" Foreground="#536962" FontSize="13"/>
                                 <Button Content="检查聊天连接" Click="TestChat_Click" Margin="0,8,0,4" HorizontalAlignment="Stretch"/>
                                 <TextBlock x:Name="ChatCheck" TextWrapping="Wrap" Foreground="#536962" FontSize="13"/>
                                 <CheckBox x:Name="EnterSends" Content="按 Enter 发送，Shift+Enter 换行" Click="EnterSends_Click"/>
                             </StackPanel>
-                            <TextBlock Text="微信 UWP   1.0.0.3" FontSize="16" Margin="16,24,16,6"/>
+                            <TextBlock Text="微信 UWP   1.0.0.4" FontSize="16" Margin="16,24,16,6"/>
                             <TextBlock Text="非官方测试版。草稿仅保留在本次运行中。" Foreground="#60726B" TextWrapping="Wrap" Margin="16,0,16,20"/>
                             <Button Content="退出本机" HorizontalAlignment="Stretch" Background="White" Foreground="#BF3535" Height="52">
                                 <Button.Flyout>
@@ -218,11 +234,8 @@
         </Grid>
         <Grid x:Name="Timeline" Grid.Row="2" Visibility="Collapsed" MaxWidth="680">
             <Grid.RowDefinitions><RowDefinition/><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
-            <ListView x:Name="Posts" SelectionMode="None">
-                <ListView.ItemContainerStyle>
-                    <Style TargetType="ListViewItem"><Setter Property="HorizontalContentAlignment" Value="Stretch"/></Style>
-                </ListView.ItemContainerStyle>
-            </ListView>
+            <ListView x:Name="Posts" SelectionMode="None" ItemTemplate="{StaticResource PostTemplate}"
+                      ItemContainerStyle="{StaticResource ThreadItem}"/>
             <TextBlock Grid.Row="1" x:Name="FeedHint" TextWrapping="Wrap" Margin="12,8" Foreground="#536962"/>
             <Button x:Name="Older" Grid.Row="2" Margin="12,0,12,10" Content="更早的动态" Click="Older_Click" Style="{StaticResource Primary}"/>
         </Grid>
@@ -274,6 +287,12 @@
                 <Button x:Name="DetailAction" Grid.Column="2" Visibility="Collapsed" Background="Transparent" Foreground="White" MinHeight="44" Click="DetailAction_Click" Margin="0,0,6,0"/>
             </Grid>
             <Grid x:Name="DetailBody" Grid.Row="1" MaxWidth="760"/>
+        </Grid>
+        <Grid x:Name="PostViewer" Grid.RowSpan="3" Background="#121414" Visibility="Collapsed">
+            <Grid.RowDefinitions><RowDefinition Height="48"/><RowDefinition/></Grid.RowDefinitions>
+            <Button Style="{StaticResource Bar}" Content="&#xE72B;" AutomationProperties.Name="返回" Click="Back_Click"/>
+            <TextBlock x:Name="PostViewerTitle" Foreground="White" VerticalAlignment="Center" HorizontalAlignment="Center" FontSize="16"/>
+            <Grid x:Name="ViewerBody" Grid.Row="1"/>
         </Grid>
         <MediaElement x:Name="AudioPlayer" Grid.Row="2" Height="0" Width="0" AutoPlay="False" MediaEnded="AudioEnded" MediaFailed="AudioFailed"/>
     </Grid>

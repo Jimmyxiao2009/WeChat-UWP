@@ -57,8 +57,6 @@ namespace WeChat
                     if (room != null) ShowMembers(room, null);
                     else ShowProfile(peer);
                 });
-            MenuItem(menu, "查找聊天记录", () => SearchMessages(peer));
-            MenuItem(menu, "同步消息", () => { LoadProfile(peer, true); Refresh(); });
             menu.ShowAt(MoreTools);
         }
 
@@ -78,7 +76,7 @@ namespace WeChat
                 Draft.SelectionStart = pos + emoji.Length;
                 Draft.Focus(FocusState.Programmatic);
             };
-            ShowDetail("表情", panel);
+            ShowDetail("表情", panel, null, "本地表情", PickSticker);
         }
 
         private void Draft_KeyDown(object sender, KeyRoutedEventArgs e)
@@ -192,7 +190,7 @@ namespace WeChat
                     var text = LabelText(message.Body, 24);
                     text.Margin = new Thickness(18, 28, 18, 18);
                     text.IsTextSelectionEnabled = true;
-                    ShowDetail("消息", new ScrollViewer { Content = text }, null, "复制", () => CopyText(message.Body));
+                    ShowDetail("消息", new ScrollViewer { Content = text }, null, "复制", () => CopyText(message.Body), message);
                 }
             };
         }
@@ -206,9 +204,9 @@ namespace WeChat
                 message.Card?.Transcript ?? message.Preview));
             if (AccountClient.CanQuote(message))
                 MenuItem(menu, "引用", () => { replyTo = message; ShowComposition(); });
-            if (message.Type == 1 || message.Type == 3 || message.Subtype == 6 || message.Card?.Link != null)
+            if (message.Type == 1 || message.Type == 3 || message.IsSticker || message.Subtype == 6 || message.Card?.Link != null)
                 MenuItem(menu, "转发", () => ChooseRecipient(message));
-            if (message.Type == 3 || message.Type == 43 || message.Subtype == 6)
+            if (message.Type == 3 || message.Type == 43 || message.IsSticker || message.Subtype == 6)
                 MenuItem(menu, "另存为", () => DownloadMedia(message, true, message.Card.Original?.Valid == true));
             if (!message.Outgoing && ChatMessage.Group(message.Peer))
                 MenuItem(menu, "@ 这位群成员", () => AddMention(message.Sender, client.Mail.SenderName(message)));
@@ -257,7 +255,7 @@ namespace WeChat
             grid.Children.Add(field);
             Grid.SetRow(list, 1);
             grid.Children.Add(list);
-            var token = ShowDetail("转发给", grid);
+            var token = ShowDetail("转发给", grid, message: message);
             var box = client.Mail;
             var contacts = new[] { Helper }.Concat(box.Conversations().Select(c => c.Peer)).Concat(box.Contacts().Select(c => c.Id))
                 .Distinct().Where(id => id != box.Account && ((int)PeerClassifier.Classify(id, box.FindContact(id)) <= 1))
@@ -274,7 +272,7 @@ namespace WeChat
                 try
                 {
                     string text = message.Type == 1 ? message.Body : message.Card?.Link?.AbsoluteUri;
-                    if (message.Type == 3 || message.Subtype == 6) text = null;
+                    if (message.Type == 3 || message.IsSticker || message.Subtype == 6) text = null;
                     var summary = MessageCard.Clean(text ?? message.Preview, 180) ?? message.Preview;
                     if (!await Confirm("转发给“" + row.Name + "”", summary, "发送") || token.IsCancellationRequested) return;
                     if (!box.Available(message)) return;
@@ -286,6 +284,7 @@ namespace WeChat
                         var response = await Task.Run(() => client.SendAsync(PlainText(row.Id, text), ct));
                         Proto.Require(response.Accepted, "未收到转发回执");
                     }
+                    else if (message.IsSticker) await ForwardSticker(row.Id, message, ct);
                     else await ForwardAttachment(row.Id, message, ct);
                     SendStatus.Text = "已转发给 " + row.Name;
                     RenderChat();

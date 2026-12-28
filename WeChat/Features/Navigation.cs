@@ -14,6 +14,7 @@ namespace WeChat
     public sealed partial class MainPage
     {
         private CancellationTokenSource detailSource;
+        private ChatMessage detailMessage;
         private Action detailAction, detailBack, detailCleanup;
         private bool Modal => Detail.Visibility == Visibility.Visible;
         private bool pinsClosed, foldedOpen;
@@ -32,9 +33,11 @@ namespace WeChat
 
         private void ResetFeatures()
         {
+            ClosePostViewer();
             CloseDetail();
             ClearComposition();
             StopPlayback();
+            recentPreviews.Clear();
             foldedOpen = false;
             skipMessages = 0;
             highlight = anchor = null;
@@ -45,9 +48,10 @@ namespace WeChat
             Preferences["sendEnter"] = EnterSends.IsChecked == true;
 
         private CancellationToken ShowDetail(string title, UIElement content, Action back = null,
-            string actionLabel = null, Action action = null)
+            string actionLabel = null, Action action = null, ChatMessage message = null)
         {
             CloseDetail();
+            detailMessage = message;
             detailSource = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
             detailBack = back;
             detailAction = action;
@@ -57,13 +61,14 @@ namespace WeChat
             DetailBody.Children.Add(content);
             Detail.Visibility = Visibility.Visible;
             // Keep the underlying page in place but remove its keyboard/touch targets.
-            HeaderBar.IsHitTestVisible = Inbox.IsHitTestVisible = Chat.IsHitTestVisible = false;
+            HeaderBar.IsHitTestVisible = Inbox.IsHitTestVisible = Timeline.IsHitTestVisible = Chat.IsHitTestVisible = false;
             Draft.IsEnabled = Send.IsEnabled = MoreTools.IsEnabled = Microphone.IsEnabled = false;
             return detailSource.Token;
         }
 
         private void CloseDetail(bool goBack = false)
         {
+            detailMessage = null;
             var navigation = detailBack;
             var cleanup = detailCleanup;
             detailAction = detailBack = detailCleanup = null;
@@ -74,12 +79,30 @@ namespace WeChat
             DetailBody.Children.Clear();
             Detail.Visibility = Visibility.Collapsed;
             DetailTitle.Text = "";
-            HeaderBar.IsHitTestVisible = Inbox.IsHitTestVisible = Chat.IsHitTestVisible = true;
+            HeaderBar.IsHitTestVisible = Inbox.IsHitTestVisible = Timeline.IsHitTestVisible = Chat.IsHitTestVisible = true;
             Draft.IsEnabled = Send.IsEnabled = MoreTools.IsEnabled = Microphone.IsEnabled = !sending;
             if (goBack) navigation?.Invoke();
         }
 
-        private void DetailAction_Click(object sender, RoutedEventArgs e) { if (!sending) detailAction?.Invoke(); }
+        private void CheckOpenMessage()
+        {
+            var box = client.Mail;
+            if (playingMessage != null && !box.Available(playingMessage)) StopPlayback();
+            if (detailMessage != null && !box.Available(detailMessage))
+            {
+                CloseDetail();
+                SendStatus.Text = "原消息已撤回或更新。";
+            }
+            if (replyTo != null && !box.Available(replyTo))
+            {
+                replyTo = null;
+                ShowComposition();
+                SendStatus.Text = "原消息已撤回或更新，引用已取消。";
+            }
+            recentPreviews.RemoveAll(p => !box.Available(p.Item));
+        }
+
+        private void DetailAction_Click(object sender, RoutedEventArgs e) { if (!sending && !settingBusy) detailAction?.Invoke(); }
 
         private static TextBlock LabelText(string text, double size = 14, bool muted = false)
         {
@@ -125,6 +148,8 @@ namespace WeChat
             ClearComposition();
             StopPlayback();
             Draft.Text = SendStatus.Text = "";
+            foreach (var slot in previews.ToArray()) ReleasePreview(slot);
+            previews.Clear();
             Messages.Items.Clear();
             refreshLabels.Clear();
             Jump.Visibility = Earlier.Visibility = Later.Visibility = Visibility.Collapsed;
@@ -160,6 +185,8 @@ namespace WeChat
             anchor = null;
             shown = null;
             refreshLabels.Clear();
+            foreach (var slot in previews.ToArray()) ReleasePreview(slot);
+            previews.Clear();
             Messages.Items.Clear();
             Jump.Visibility = Visibility.Collapsed;
             RenderChat();

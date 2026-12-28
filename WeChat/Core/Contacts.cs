@@ -12,6 +12,13 @@ namespace WeChat.Core
         public string Alias { get; }
         public int? BusinessType { get; }
         private readonly bool hasVerification;
+        internal uint Flags { get; }
+        internal uint FlagMask { get; }
+        internal bool HasFlags { get; }
+        internal bool? Flag(uint bit) => HasFlags ? (Flags & bit) != 0 : (bool?)null;
+        public bool? Blocked => Flag((uint)FriendOption.Block);
+        public bool? Starred => Flag((uint)FriendOption.Star);
+        public bool? Saved => Flag(1);
         public bool? Pinned { get; }
         public bool? Muted { get; }
         public bool? Folded { get; }
@@ -27,32 +34,35 @@ namespace WeChat.Core
         public string DisplayName => !string.IsNullOrEmpty(Remark) ? Remark :
             !string.IsNullOrEmpty(Nickname) ? Nickname : Id;
 
-        internal Contact(Proto record, bool lookup = false)
+        internal Contact(Proto record, bool lookup = false, bool flagsOnly = false)
         {
             Id = Proto.Identity(record.SkString(1));
-            if (lookup) Snapshot = record;
-            Province = record.Text(19);
-            City = record.Text(20);
-            Country = record.Text(38);
-            Signature = record.Text(21);
-            if (record.Optional(5).HasValue) Gender = record.UInt32(5);
             var mask = record.Optional(7);
             var bits = record.Optional(8);
             uint? flags = mask.HasValue && bits.HasValue ? (uint?)(uint)(mask.Value & bits.Value) : null;
-            if (flags.HasValue) Pinned = (flags.Value & 0x800) != 0;
+            HasFlags = flags.HasValue;
+            Flags = flags ?? 0;
+            FlagMask = flags.HasValue ? (uint)mask.Value : 0;
+            Pinned = Flag(0x800);
             if (Id.EndsWith("@chatroom", StringComparison.Ordinal))
             {
-                if (flags.HasValue) Folded = (flags.Value & 0x10000000) != 0;
+                Folded = Flag(0x10000000);
                 var notification = record.Optional(17);
                 hasRoomSetting = notification.HasValue;
                 if (notification == 0 || notification == 1) Muted = notification == 0;
             }
             else
             {
-                if (flags.HasValue && ((flags.Value & 1) != 0 || Id.EndsWith("@openim", StringComparison.Ordinal)))
-                    Muted = (flags.Value & 0x200) != 0;
+                if (Saved == true || Id.EndsWith("@openim", StringComparison.Ordinal)) Muted = Flag(0x200);
                 if (record.Optional(83).HasValue) Folded = (record.UInt(83) & (record.Optional(82) ?? ulong.MaxValue) & 128) != 0;
             }
+            if (flagsOnly) return;
+            if (lookup) Snapshot = record;
+            Province = record.Text(19);
+            City = record.Text(20);
+            Country = record.Text(38);
+            Signature = record.Text(21);
+            if (record.Optional(5).HasValue && record.UInt(5) <= uint.MaxValue) Gender = record.UInt32(5);
             Nickname = record.SkString(2);
             Remark = record.SkString(10);
             Alias = record.Text(30);
@@ -66,6 +76,11 @@ namespace WeChat.Core
         internal Contact(Contact patch, Contact old)
         {
             Id = patch.Id;
+            // A supplied mask projects a replacement flag value. It is not a
+            // list of bits to merge into an older relationship or privacy state.
+            HasFlags = patch.HasFlags || old?.HasFlags == true;
+            Flags = patch.HasFlags ? patch.Flags : old?.Flags ?? 0;
+            FlagMask = patch.HasFlags ? patch.FlagMask : old?.FlagMask ?? 0;
             Pinned = patch.Pinned ?? old?.Pinned;
             Folded = patch.Folded ?? old?.Folded;
             Province = patch.Province ?? old?.Province;

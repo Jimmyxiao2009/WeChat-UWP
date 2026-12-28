@@ -16,6 +16,74 @@ namespace WeChat
         private int retrySeconds = 6, featureBusy;
         private bool suspended, replaying;
         private CancellationTokenSource replay;
+        private bool updatingContacts;
+        private DateTime refreshContactsAt;
+        private int peopleReceived, peopleErrors;
+        private string peopleStatus = "pending";
+
+        private void SyncPeople_Click(object sender, RoutedEventArgs args) => SyncPeople(true);
+        private async void SyncPeople(bool manual)
+        {
+            if (updatingContacts || client == null || lifetime.IsCancellationRequested ||
+                !manual && DateTime.UtcNow < refreshContactsAt) return;
+            if (client.Mail.Cursor.Length == 0 && client.Mail.ContactCursor.Length == 0)
+            {
+                if (manual) ContactInfo.Text = "先同步一次聊天消息，再刷新资料。";
+                return;
+            }
+            var token = lifetime.Token;
+            var account = client;
+            featureBusy++;
+            updatingContacts = true;
+            SyncPeopleButton.IsEnabled = false;
+            peopleStatus = "reading";
+            peopleReceived = peopleErrors = 0;
+            ContactInfo.Text = "正在同步联系人和会话设置…";
+            try
+            {
+                for (int i = 0; i < 32; i++)
+                {
+                    bool nextPage = i > 0;
+                    var page = await Task.Run(() => account.SyncContactsAsync(nextPage, token, manual && !nextPage), token);
+                    token.ThrowIfCancellationRequested();
+                    peopleReceived += page.Commands.Count;
+                    peopleErrors += page.Invalid;
+                    TraceLog.Page(page);
+                    if (!page.More)
+                    {
+                        int recovered = 0;
+                        if (manual || account.Mail.NeedsContactFlags)
+                        {
+                            ContactInfo.Text = "正在补齐好友资料和权限…";
+                            recovered = await Task.Run(() => account.RecoverContactFlagsAsync(token), token);
+                            token.ThrowIfCancellationRequested();
+                        }
+                        peopleStatus = "ok";
+                        ContactInfo.Text = "本机有 " + account.Mail.ContactCount + " 份资料，本次收到 " + peopleReceived + " 条变动" +
+                            (recovered == 0 ? "" : "，补齐 " + recovered + " 份状态") +
+                            (peopleErrors == 0 ? "" : "，" + peopleErrors + " 条暂时无法解析");
+                        break;
+                    }
+                    ContactInfo.Text = "已取回 " + peopleReceived + " 条资料变动…";
+                    if (i == 31) throw new System.IO.InvalidDataException("联系人同步达到单次分页上限");
+                }
+                await SaveLocal();
+            }
+            catch (OperationCanceledException) { peopleStatus = "cancelled"; }
+            catch (Exception ex)
+            {
+                peopleStatus = CheckFailure(ex);
+                ContactInfo.Text = "联系人同步暂未完成 · " + Error(ex);
+            }
+            finally
+            {
+                refreshContactsAt = DateTime.UtcNow.AddMinutes(peopleStatus == "ok" ? 5 : 15);
+                updatingContacts = false;
+                SyncPeopleButton.IsEnabled = true;
+                featureBusy--;
+                if (!token.IsCancellationRequested) Render();
+            }
+        }
 
         private Task SaveLocal()
         {
@@ -33,6 +101,8 @@ namespace WeChat
         internal async Task BeforeSuspend()
         {
             suspended = true;
+            ClosePostViewer();
+            foreach (var slot in previews.ToArray()) ReleasePreview(slot);
             timer.Stop();
             if (voiceMode && !sending) CloseDetail();
             await CancelRecording();
@@ -43,6 +113,7 @@ namespace WeChat
         internal void AfterResume()
         {
             suspended = false;
+            SchedulePreviews();
             if (client == null || lifetime == null || lifetime.IsCancellationRequested) return;
             timer.Start();
             Refresh();
@@ -69,7 +140,8 @@ namespace WeChat
             try
             {
                 var cursor = Proto.Empty;
-                int pages = 0, skipped = 0;
+                int pages = 0, skipped = 0, messages = 0, notices = 0, controls = 0;
+                var issues = new List<string>();
                 var seen = new HashSet<string>();
                 do
                 {
@@ -79,6 +151,10 @@ namespace WeChat
                     token.ThrowIfCancellationRequested();
                     pages++;
                     skipped += page.Invalid;
+                    messages += page.Messages;
+                    notices += page.Notices;
+                    controls += page.OtherControls;
+                    if (page.Invalid > 0 && issues.Count < 6) issues.Add(page.Issues);
                     cursor = page.Cursor;
                     UpdateArchiveStatus();
                     Render();
@@ -89,7 +165,8 @@ namespace WeChat
                 } while (true);
                 ReplayStatus.Text = "服务器返回 " + pages + " 批，新增 " +
                     (account.Mail.MessageCount - before) + " 条。" +
-                    (skipped == 0 ? "" : "其中 " + skipped + " 条数据无法解析。");
+                    "\n普通消息 " + messages + " 条，通知 " + notices + " 条，其他系统指令 " + controls + " 条。" +
+                    (skipped == 0 ? "" : "\n其中 " + skipped + " 条数据无法解析。" + string.Join(", ", issues));
             }
             catch (OperationCanceledException) { ReplayStatus.Text = "已停止，保留已收到的消息。"; }
             catch (Exception ex) { ReplayStatus.Text = Error(ex) + " · 已保留收到的消息"; }

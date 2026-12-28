@@ -180,7 +180,7 @@ namespace WeChat.Core
         }
         internal static string Hex(byte[] b) => BitConverter.ToString(b).Replace("-", "").ToLowerInvariant();
 
-        private static byte[] Key(string key)
+        internal static byte[] Key(string key)
         {
             Require(MediaRef.Hex32(key), "媒体信息不完整");
             var result = new byte[16];
@@ -213,10 +213,70 @@ namespace WeChat.Core
                 Require(string.Equals(Digest(bytes), media.Md5, StringComparison.OrdinalIgnoreCase), "媒体文件校验失败");
         }
 
-        internal async Task<byte[]> Download(MediaRef media, CancellationToken ct, IProgress<int> progress)
+        private static long Representation(CdnFields response, string field, long current)
+        {
+            if (!response.ContainsKey(field)) return current;
+            var next = response.Number(field);
+            if (next == 0) return current;
+            Require(next > 0 && next <= uint.MaxValue && (current == 0 || current == next),
+                "媒体分片返回了不同版本");
+            return next;
+        }
+
+        // Some encoders append auxiliary data after EOI. Only accept a real
+        // end-of-image marker reached through a scan, never one embedded in
+        // EXIF, ICC, a comment, or an arbitrary truncated byte sequence.
+        internal static bool CompleteJpeg(byte[] data)
+        {
+            if (data.Length < 4 || data[0] != 255 || data[1] != 216 || data[2] != 255) return false;
+            bool scan = false, sawScan = false, sawFrame = false;
+            int i = 2;
+            while (i < data.Length)
+            {
+                if (data[i++] != 255) { if (scan) continue; return false; }
+                while (i < data.Length && data[i] == 255) i++;
+                if (i == data.Length) return false;
+                byte marker = data[i++];
+                if (scan && (marker == 0 || marker >= 208 && marker <= 215)) continue;
+                if (marker == 217) return sawFrame && sawScan;
+                if (marker == 0 || marker == 216 || i + 1 >= data.Length) return false;
+                int size = (data[i] << 8) + data[i + 1];
+                if (size < 2 || size > data.Length - i) return false;
+                if (marker >= 192 && marker <= 207 && marker != 196 && marker != 200 && marker != 204)
+                    sawFrame = size >= 11;
+                scan = marker == 218;
+                if (scan)
+                {
+                    if (!sawFrame || size < 8) return false;
+                    sawScan = true;
+                }
+                i += size;
+            }
+            return false;
+        }
+
+        internal static void VerifyDownload(byte[] bytes, MediaRef media, long pictureFormat, long substitution)
+        {
+            // A chat thumbnail or standard copy can be recompressed after the
+            // message is sent. Keep the complete range, padding and digest checks.
+            // An original is replaceable only for the explicit CDN JPEG conversion.
+            bool jpeg = media.Kind >= 1 && media.Kind <= 3 && CompleteJpeg(bytes);
+            bool rendered = media.Kind == 1 && media.Length > 0 && bytes.Length != media.Length &&
+                pictureFormat == 1 && substitution == 1 && jpeg;
+            bool resized = (media.Kind == 2 || media.Kind == 3) && pictureFormat == 1 && substitution == media.Kind && jpeg;
+            if (resized || rendered)
+                Verify(bytes, new MediaRef(media.Kind, null, null, 0, rendered ? null : media.Md5));
+            else Verify(bytes, media);
+        }
+
+        internal async Task<byte[]> Download(MediaRef media, CancellationToken ct, IProgress<int> progress,
+            int maxBytes = Limit)
         {
             Require(media != null && media.Valid && media.Kind > 0 && media.Length <= Limit, "媒体信息缺失或超出 25 MB");
             int ceiling = media.Kind == 3 ? 1048576 : media.Kind == 15 ? 4194304 : Limit;
+            Require(maxBytes > 0 && maxBytes <= Limit, "媒体下载限制无效");
+            ceiling = Math.Min(ceiling, maxBytes);
+            long pictureFormat = 0, substitution = 0;
             byte[] buffer = null;
             int offset = 0, seq = 0;
             do
@@ -228,6 +288,8 @@ namespace WeChat.Core
                 f.Set("rangestart", offset); f.Set("rangeend", end);
                 f.Set("wxmsgflag", Empty); f.Set("fileid", media.FileId);
                 var r = await Post(f, "/download", seq, ct).ConfigureAwait(false);
+                pictureFormat = Representation(r, "rsppicformat", pictureFormat);
+                substitution = Representation(r, "substituteftype", substitution);
                 var total = r.Number("totalsize");
                 Require(total > 0 && total <= ceiling + 16 && total % 16 == 0 &&
                     (buffer == null || buffer.Length == total), "媒体总长度异常");
@@ -243,7 +305,7 @@ namespace WeChat.Core
             ct.ThrowIfCancellationRequested();
             var result = Transform(buffer, Key(media.AesKey), false);
             Require(result.Length <= ceiling, "媒体文件过大");
-            Verify(result, media);
+            VerifyDownload(result, media, pictureFormat, substitution);
             return result;
         }
 

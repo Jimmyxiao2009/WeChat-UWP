@@ -81,7 +81,7 @@ namespace WeChat.Core
 
         public async Task<MomentsPage> MomentsAsync(MomentsPage previous, CancellationToken token)
         {
-            if (previous != null && (previous.Owner != Mail.Account || previous.Oldest == 0))
+            if (previous != null && (previous.Owner != Mail.Account || previous.Album != null || previous.Oldest == 0))
                 throw new ArgumentException("Invalid feed continuation");
             var request = MomentsPage.Request(transport.CreateBaseRequest(), previous);
             var raw = await Call(211, "mmsnstimeline", request, token).ConfigureAwait(false);
@@ -116,6 +116,26 @@ namespace WeChat.Core
             return code;
         }
 
+        // Contact metadata has its own cursor. The message cursor below is context
+        // for the request and must never be replaced with the contact position.
+        internal async Task<SyncPage> SyncContactsAsync(bool nextPage, CancellationToken ct, bool restart = false)
+        {
+            await syncGate.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                byte[] previous = Mail.ContactCursor, messages = Mail.Cursor;
+                Proto.Require(!restart || !nextPage, "只能从第一页刷新联系人");
+                byte[] position = restart ? Proto.Empty : previous;
+                Proto.Require(position.Length != 0 || messages.Length != 0, "正在等待消息同步");
+                var request = new Writer().Bytes(1, transport.CreateBaseRequest()).UInt(2, nextPage ? 4u : 7u)
+                    .UInt(3, 0).Bytes(4, position).Bytes(5, messages).Build();
+                var raw = await Call(8674, "contactsync", request, ct).ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
+                return Mail.ApplyPage(raw, previous, false, true, false, true, position);
+            }
+            finally { syncGate.Release(); }
+        }
+
         public async Task<ContactPage> ContactPageAsync(uint contactSequence = 0, uint roomSequence = 0,
             CancellationToken token = default(CancellationToken))
         {
@@ -133,7 +153,10 @@ namespace WeChat.Core
             foreach (var id in requested) request.Child(3, new Writer().Text(1, Proto.Identity(id, 256), 256));
             var data = request.UInt(4, 0).UInt(6, 0).Build();
             var result = new ContactLookup(await Call(182, "getcontact", data, token).ConfigureAwait(false), requested);
-            foreach (var contact in result.Contacts) Mail.UpdateContact(contact);
+            token.ThrowIfCancellationRequested();
+            foreach (var contact in result.Contacts)
+                if (result.Results.Count == 0 || result.Results[Array.IndexOf(requested, contact.Id)] == 0)
+                    Mail.UpdateContact(contact);
             return result;
         }
 

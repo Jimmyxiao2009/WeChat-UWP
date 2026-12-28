@@ -28,9 +28,17 @@ $csproj = Join-Path $project 'WeChat.csproj'
 $xml = (Get-Content -LiteralPath $csproj -Raw -Encoding UTF8).Replace('<Compile Include="Core\*.cs" />',
     '<Compile Include="Core\*.cs" /><Compile Include="Program.cs" /><Compile Include="UiChecks.cs" /><Compile Include="FeatureChecks.cs" />')
 Set-Content -LiteralPath $csproj -Value $xml -Encoding UTF8
+# Make buttons invokable in the isolated test process. No desktop automation or
+# external service is used. All preview and CDN requests go to in-memory fakes.
+$navigation = Join-Path $project 'Features\Navigation.cs'
+$buttons = Get-Content -LiteralPath $navigation -Raw -Encoding UTF8
+if (!$buttons.Contains("new Button { Content = text,")) { throw 'Missing test button factory' }
+Set-Content -LiteralPath $navigation -Value ($buttons.Replace("new Button { Content = text,", "new TestButton { Content = text,").Replace("private Button CommandButton(", "private TestButton CommandButton(")) -Encoding UTF8
 # Launch the original App and page, then run the shared suite off the UI thread.
 $code = Join-Path $project 'MainPage.xaml.cs'
 $source = Get-Content -LiteralPath $code -Raw -Encoding UTF8
+if (!$source.Contains("this(new MediaPreview(), new CdnHttp())")) { throw "Missing media factory" }
+$source = $source.Replace("this(new MediaPreview(), new CdnHttp())", "this(new MediaPreview(new OfflineMedia()), global::Program.DemoCdn())")
 $hook = @'
 InitializeComponent();
             Loaded += async (sender, args) =>
@@ -67,7 +75,7 @@ try {
     if (!$app -or $app.InstallLocation -ne $layout) { throw 'Test registration failed' }
     $report = Join-Path $env:LOCALAPPDATA "Packages\$($app.PackageFamilyName)\LocalState\result.txt"
     Start-Process -FilePath 'explorer.exe' -ArgumentList "shell:AppsFolder\$($app.PackageFamilyName)!App" -WindowStyle Hidden
-    $until = [DateTime]::UtcNow.AddSeconds(45)
+    $until = [DateTime]::UtcNow.AddSeconds(75)
     do {
         Start-Sleep -Milliseconds 300
         if ((Test-Path -LiteralPath $report) -and (Get-Item -LiteralPath $report).Length -gt 0) {
@@ -76,7 +84,7 @@ try {
         }
     } while ([DateTime]::UtcNow -lt $until)
     if (!$result) { throw "No UWP result from $identity" }
-    foreach ($name in 'inbox','room','profile','members','search','jump','cards','file','picture','photo','voice','me','fold') {
+    foreach ($name in 'inbox','room','profile','members','search','jump','cards','file','picture','photo','voice','me','fold','friend','remark','permissions','album','timeline','stickers','sendsticker','historydetail','selectphotos','batcherror') {
         $sample = Join-Path (Split-Path -Parent $report) "$name.png"
         if (Test-Path -LiteralPath $sample) { Copy-Item -LiteralPath $sample -Destination "$work\$name.png" }
     }

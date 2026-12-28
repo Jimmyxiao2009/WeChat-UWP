@@ -308,9 +308,14 @@ internal static partial class Program
     }
 
     internal const string DemoRoom = "demo@chatroom";
+    internal static ICdnTransport DemoCdn() => new LoopCdn();
+    internal static int DemoSubmissions, DemoStickers, RejectPhoto = 0;
+    internal static readonly System.Collections.Generic.List<string> DemoHashes =
+        new System.Collections.Generic.List<string>();
+
     internal static AccountClient Demo()
     {
-        var fake = new Fake();
+        var fake = new Fake { Device = new Writer().UInt(2,71).UInt(4,42).Text(5,"test",80).Build() };
         fake.Respond = (op, path, request) =>
         {
             var p = new Proto(request);
@@ -323,6 +328,33 @@ internal static partial class Program
                 return Ok().UInt(2, 1).Child(3, SettingsRecord(id, 1)).Build();
             }
             if (op == 302) return Ok().Child(2, new Writer().Child(2, Sk("me")).Child(3, Sk("测试用户"))).Build();
+            if (op == 211 || op == 212)
+            {
+                bool album = op == 212;
+                var author = album ? p.Text(3) : "alice";
+                if (p.UInt(album ? 4 : 3) > 0) return Ok().Build();
+                return Ok().Child(4, DemoPost(author, 49, 3)).Child(4, DemoPost(author, 37, 1)).Build();
+            }
+            if (op == 379)
+                return Ok().Child(2, new Writer().UInt(1,10).UInt(2,71).Child(6,Sk("8.8.8.8")).Buffer(8,Hex("abcdef"))).Build();
+            if (op == 175)
+            {
+                var item = p.Child(3);
+                if (item.Text(6) != "alice" || item.UInt(5) != 2 || item.Unbuffer(4).Length != 0)
+                    throw new Exception("unexpected sticker attempt");
+                var receipt = new Writer().UInt(1, 0).UInt(2, item.UInt(3)).UInt(3, item.UInt(3)).Text(4, item.Text(1),32)
+                    .UInt(5, 0).UInt(6, (uint)(9800 + ++DemoStickers));
+                return Ok().UInt(2,1).Child(3, receipt).Build();
+            }
+            if (op == 110)
+            {
+                if (p.SkString(4) != "alice") throw new Exception("Unexpected destination");
+                int num = ++DemoSubmissions;
+                DemoHashes.Add(p.Text(27));
+                return Ok().UInt(2,0).Child(3,Sk(p.SkString(2))).Child(4,Sk("me"))
+                    .Child(5,Sk(num == RejectPhoto ? "different" : "alice")).UInt(6,0).UInt(7,0)
+                    .UInt(8,0).UInt(9,0).UInt(10,(uint)(9300 + num)).Build();
+            }
             if (op != 551 || !path.EndsWith("/getchatroommemberdetail") ||
                 p.Text(2) != DemoRoom || p.UInt(3) != 0) throw new Exception("unexpected room request");
             var members = new Writer().UInt(1, 4)
@@ -533,7 +565,11 @@ internal static partial class Program
         Transfers().GetAwaiter().GetResult();
         HistoryChecks().GetAwaiter().GetResult();
         SettingsChecks().GetAwaiter().GetResult();
+        FriendChecks().GetAwaiter().GetResult();
+        StickerChecks().GetAwaiter().GetResult();
+        MomentChecks().GetAwaiter().GetResult();
         ReplyChecks().GetAwaiter().GetResult();
+        MetadataChecks().GetAwaiter().GetResult();
         ReadState();
         Login();
         Client().GetAwaiter().GetResult();

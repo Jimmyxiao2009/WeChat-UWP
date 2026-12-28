@@ -53,7 +53,7 @@ namespace WeChat
             LoadProfile(id);
             for (int i = 0; i < 100 && loading.Count > 0; i++) await Task.Delay(20);
             if (Messages.Items.Count != 4 || Messages.Items.Last() != last ||
-                client.Mail.FindRoom(id) == null || !Title.Text.Contains("(4)"))
+                client.Mail.FindRoom(id) == null || MemberCount.Text != "(4)" || MemberCount.Visibility != Visibility.Visible)
                 throw new Exception("room profile or in-place update failed");
             var line = (StackPanel)((ListViewItem)last).Content;
             var panel = ((Grid)line.Children.Last()).Children.OfType<StackPanel>().Single();
@@ -100,6 +100,263 @@ namespace WeChat
         {
             for (int i = 0; i < 120 && featureBusy != 0; i++) await Task.Delay(25);
             if (featureBusy != 0) throw new Exception("detail request did not finish");
+        }
+
+
+        private sealed class TestButton : Button
+        {
+            internal new event RoutedEventHandler Click;
+            internal TestButton() { base.Click += (s,e) => Click?.Invoke(s,e); }
+            internal void Press()
+            {
+                if (!IsEnabled || Visibility != Visibility.Visible) throw new Exception("disabled button " + Content);
+                Click?.Invoke(this, null);
+            }
+        }
+
+        private sealed class OfflineMedia : System.Net.Http.HttpMessageHandler
+        {
+            internal static byte[] Image, Sticker;
+            internal static int AvatarRequests;
+            protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+                System.Net.Http.HttpRequestMessage request, CancellationToken token)
+            {
+                token.ThrowIfCancellationRequested();
+                if (request.RequestUri.Host != "sample.qpic.cn") throw new Exception("unexpected media address");
+                if (request.RequestUri.AbsolutePath == "/retry" && AvatarRequests++ == 0)
+                    return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable));
+                return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new System.Net.Http.ByteArrayContent(
+                        request.RequestUri.AbsolutePath == "/smile" ? Sticker : Image)
+                });
+            }
+        }
+
+        // A tiny, original 2-frame GIF. Clear the LZW table before every
+        // sample so every index occupies three bits, regardless of the image.
+        private static byte[] TestSticker()
+        {
+            var gif = new System.Collections.Generic.List<byte>(Proto.Utf8.GetBytes("GIF89a"));
+            gif.AddRange(new byte[] { 32,0,32,0,0x81,0,0, 0,0,0, 255,205,44, 70,44,20, 253,127,80 });
+            gif.AddRange(new byte[]{33,255,11});
+            gif.AddRange(Proto.Utf8.GetBytes("NETSCAPE2.0"));
+            gif.AddRange(new byte[]{3,1,0,0,0});
+            for (int frame = 0; frame < 2; frame++)
+            {
+                gif.AddRange(new byte[]{33,249,4,9, (byte)(frame == 0 ? 70 : 16),0,0,0,
+                    44,0,0,0,0,32,0,32,0,0,2});
+                var block = new System.Collections.Generic.List<byte>();
+                int bits = 0, n = 0;
+                Action<int> write = code =>
+                {
+                    bits |= code << n;
+                    n += 3;
+                    if (n >= 8) { block.Add((byte)bits); bits >>= 8; n -= 8; }
+                };
+                for (int y=0; y<32; y++) for (int x=0; x<32; x++)
+                {
+                    int dx = Math.Abs(x-16), dy = y-16;
+                    int color = dx*dx+dy*dy <= 205 ? 1 : 0;
+                    if (Math.Abs(dx-5) <= 1 && (frame == 0 ? y >= 10 && y <= 13 : y == 12)) color = 2;
+                    if (Math.Abs(dx-9) < 3 && Math.Abs(y-17) < 2) color = 3;
+                    if (dx <= 6 && y >= 19 && y <= 23 - dx*dx/10) color = y <= 21 ? 2 : 3;
+                    write(4);
+                    write(color);
+                }
+                write(5);
+                if (n != 0) block.Add((byte)bits);
+                for (int i = 0; i < block.Count; i += 255)
+                {
+                    int count = Math.Min(255, block.Count - i);
+                    gif.Add((byte)count);
+                    gif.AddRange(block.GetRange(i,count));
+                }
+                gif.Add(0);
+            }
+            gif.Add(59);
+            return gif.ToArray();
+        }
+
+        private static System.Collections.Generic.IEnumerable<T> ChildrenOf<T>(DependencyObject root)
+            where T : DependencyObject
+        {
+            for (int i = 0; i < Windows.UI.Xaml.Media.VisualTreeHelper.GetChildrenCount(root); i++)
+            {
+                var c = Windows.UI.Xaml.Media.VisualTreeHelper.GetChild(root, i);
+                if (c is T) yield return (T)c;
+                foreach (var child in ChildrenOf<T>(c)) yield return child;
+            }
+        }
+
+        private TestButton Command(string text)
+        {
+            UpdateLayout();
+            var button = ChildrenOf<TestButton>(DetailBody).FirstOrDefault(b => (string)b.Content == text);
+            if (button == null) throw new Exception("command missing " + text);
+            return button;
+        }
+
+        private static async Task Until(Func<bool> done, string name)
+        {
+            for (int i = 0; i < 240 && !done(); i++) await Task.Delay(25);
+            if (!done()) throw new Exception("timeout " + name);
+        }
+
+        private async Task CheckMediaAndFriends(Grid root, byte[] picture, PhotoUpload prepared)
+        {
+            OfflineMedia.Image = prepared.Thumbnail;
+            OfflineMedia.Sticker = TestSticker();
+            using (var stream = await PhotoTools.StreamOf(OfflineMedia.Sticker))
+                if ((await BitmapDecoder.CreateAsync(stream)).FrameCount != 2) throw new Exception("GIF fixture");
+            if (!CdnChannel.CompleteJpeg(prepared.Standard) || !CdnChannel.CompleteJpeg(prepared.Thumbnail))
+                throw new Exception("system JPEG recognition");
+            if (SyncThread.Visibility != Visibility.Visible || Action.Content.ToString() != "详情")
+                throw new Exception("toolbar layout");
+            var smile = OfflineMedia.Sticker;
+            OfflineMedia.AvatarRequests = 0;
+            const string avatar = "https://sample.qpic.cn/retry";
+            if (await media.Avatar(avatar, lifetime.Token) != null ||
+                await media.Avatar(avatar, lifetime.Token) == null || OfflineMedia.AvatarRequests != 2)
+                throw new Exception("failed avatar was cached");
+            var message = client.Mail.RecordMedia(new ChatMessage("me","alice",4251,
+                (uint)DateTimeOffset.Now.ToUnixTimeSeconds(),47,"<msg><emoji md5='" + CdnChannel.Digest(smile) +
+                "' len='" + smile.Length + "' width='32' height='32' cdnurl='http://sample.qpic.cn/smile'/></msg>",
+                prepared.Thumbnail));
+            RenderChat();
+            ToBottom();
+            await Until(() => previews.Any(p => p.Item == message && p.Picture.Source != null), "automatic GIF preview");
+            await Until(() => CachedPreview(message)?.FullSticker == true, "replace static poster with original GIF");
+            await Snapshot(root,"stickers");
+            var slot = previews.Single(p => p.Item == message);
+            if (Windows.Foundation.Metadata.ApiInformation.IsPropertyPresent("Windows.UI.Xaml.Media.Imaging.BitmapImage", "IsAnimatedBitmap")
+                && !((Windows.UI.Xaml.Media.Imaging.BitmapImage)slot.Picture.Source).IsAnimatedBitmap)
+                throw new Exception("GIF animation lost");
+            if (slot.Host.ActualWidth > 116 || slot.Host.ActualWidth < 24 || slot.Hint.Visibility != Visibility.Collapsed ||
+                !previews.Any(p => p.Item.Type == 3 && p.Picture.Source != null) ||
+                CachedPreview(message)?.FullSticker != true) throw new Exception("inline media layout");
+            OpenCard(message);
+            await WaitDetail();
+            if (!Modal || DetailTitle.Text != "表情") throw new Exception("sticker enlargement");
+            GoBack();
+            messageScroll.ChangeView(null,0,null,true);
+            await Until(() => slot.Picture.Source == null,"release offscreen");
+            ToBottom();
+            await Until(() => slot.Picture.Source != null,"restore thumbnail");
+            ShowProfile("alice");
+            await WaitDetail();
+            await Snapshot(root,"friend");
+            Command("查找聊天记录");
+            Command("加入黑名单");
+            Command("设为星标朋友");
+            Command("设置备注").Press();
+            await Snapshot(root,"remark");
+            var box = ChildOf<TextBox>(DetailBody);
+            if (box.Text != "备注" || Command("保存").IsEnabled) throw new Exception("current remark");
+            box.Text = "";
+            await Until(() => Command("保存").IsEnabled, "clear remark");
+            GoBack();
+            await WaitDetail();
+            Command("朋友权限").Press();
+            await Snapshot(root,"permissions");
+            if (ChildrenOf<TestButton>(DetailBody).Count() != 3) throw new Exception("friend permissions");
+            GoBack();
+            await WaitDetail();
+            Command("朋友圈").Press();
+            await WaitDetail();
+            await Snapshot(root, "album");
+            var list = ChildOf<ListView>(DetailBody);
+            if (list == null || list.Items.Count != 2 || !DetailTitle.Text.EndsWith("的朋友圈") ||
+                !ChildrenOf<TextBlock>(list).Any(b => b.Text.Contains("下次一起")) ||
+                ChildrenOf<Image>(list).Count(im => im.Source != null) < 3) throw new Exception("album images and responses");
+            var entry = (PostEntry)list.Items[0];
+            OpenPostMedia(entry.Post.Media[0]);
+            await Until(() => ChildOf<ScrollViewer>(ViewerBody) != null, "album zoom");
+            GoBack();
+            if (!Modal || viewerSource != null || ChildOf<ListView>(DetailBody) != list)
+                throw new Exception("preserve album on back");
+            Command("更早的动态").Press();
+            await WaitDetail();
+            if (entry.View.Page.More || entry.View.Next.Visibility != Visibility.Collapsed)
+                throw new Exception("album stop");
+            GoBack();
+            await WaitDetail();
+            if (DetailTitle.Text != "详细资料") throw new Exception("album back");
+            GoBack();
+            Emoji();
+            if ((string)DetailAction.Content != "本地表情") throw new Exception("sticker picker entry");
+            await ConfirmAttachment("微笑.gif", smile, null, await PhotoTools.StickerPoster(smile));
+            await Snapshot(root, "sendsticker");
+            if ((string)DetailTitle.Text != "发送表情" || global::Program.DemoStickers != 0)
+                throw new Exception("sticker confirmation required");
+            GoBack();
+            await ConfirmAttachment("微笑.gif", smile, await PhotoTools.Prepare(smile));
+            Command("改为发送表情").Press();
+            await Until(() => DetailTitle.Text == "发送表情", "switch from photo to sticker");
+            if (global::Program.DemoStickers != 0) throw new Exception("unexpected sticker submission");
+            Command("发送").Press();
+            await Until(() => !sending && !Modal, "sticker commit");
+            if (global::Program.DemoStickers != 1 || !client.Mail.History("alice").Any(m => m.ServerId == 9801 && m.IsSticker))
+                throw new Exception("native sticker receipt");
+            await ForwardSticker("alice", message, lifetime.Token);
+            if (global::Program.DemoStickers != 2) throw new Exception("forward native sticker");
+            await CheckBatch(root,picture,prepared);
+            var record = client.Mail.RecordMedia(new ChatMessage("me", "alice", 9923,
+                (uint)DateTimeOffset.Now.ToUnixTimeSeconds(), 49, "<appmsg><type>40</type><realinnertype>19</realinnertype>" +
+                "<recorditem><recordinfo><datalist><dataitem datatype='1'><datadesc>集合</datadesc>" +
+                "</dataitem></datalist></recordinfo></recorditem></appmsg>"));
+            RenderChat();
+            Draft.Text = "测试草稿";
+            replyTo = record;
+            ShowComposition();
+            OpenCard(record);
+            await Snapshot(root, "historydetail");
+            if (DetailTitle.Text != "聊天记录" || !ChildrenOf<TextBlock>(DetailBody).Any(b => b.Text.Contains("集合")))
+                throw new Exception("inline history details " + DetailTitle.Text + " / " + record.Card.Transcript);
+            client.Mail.Revoke(record);
+            RenderChat();
+            if (Modal || replyTo != null || Draft.Text != "测试草稿") throw new Exception("recall while detail open");
+            Draft.Text = "";
+        }
+
+        private async Task CheckBatch(Grid root, byte[] picture, PhotoUpload prepared)
+        {
+            var temp = ApplicationData.Current.TemporaryFolder;
+            var files = new StorageFile[3];
+            var data = new[]{picture, prepared.Standard, prepared.Thumbnail};
+            string[] names = { "日落.png", "湖岸.jpg", "周末骑行.jpg" };
+            for (int i = 0; i < 3; i++)
+            {
+                files[i] = await temp.CreateFileAsync(names[i], CreationCollisionOption.ReplaceExisting);
+                await FileIO.WriteBytesAsync(files[i], data[i]);
+            }
+            global::Program.DemoHashes.Clear();
+            global::Program.DemoSubmissions = global::Program.RejectPhoto = 0;
+            await ConfirmPhotos(files);
+            await Snapshot(root, "selectphotos");
+            if (!Command("发送 (3)").IsEnabled || ChildrenOf<Image>(DetailBody).Count(b => b.Source != null) < 3)
+                throw new Exception("batch review");
+            ChildrenOf<TestButton>(DetailBody).Where(b => (string)b.Content == "移除").ElementAt(1).Press();
+            ChildOf<CheckBox>(DetailBody).IsChecked = true;
+            Command("发送 (2)").Press();
+            await Until(() => !sending, "batch commit");
+            if (Modal || !global::Program.DemoHashes.SequenceEqual(new[] { CdnChannel.Digest(data[0]), CdnChannel.Digest(data[2]) }))
+                throw new Exception("batch order");
+            global::Program.RejectPhoto = 4;
+            await ConfirmPhotos(files);
+            Command("发送 (3)").Press();
+            await Until(() => !sending, "batch failure");
+            await Snapshot(root,"batcherror");
+            if (global::Program.DemoSubmissions != 4 || !Modal ||
+                !ChildrenOf<TextBlock>(DetailBody).Any(b => b.Text.Contains("已确认 1 / 3")))
+                throw new Exception("unconfirmed upload must stop submission");
+            GoBack();
+            await ConfirmPhotos(files);
+            await FileIO.WriteBytesAsync(files[0], data[2]);
+            Command("发送 (3)").Press();
+            await Until(() => !sending, "batch file change");
+            if (global::Program.DemoSubmissions != 4 || !Modal) throw new Exception("changed photo submitted");
+            GoBack();
         }
 
         private async Task MoreChecks(Grid root)
@@ -188,7 +445,16 @@ namespace WeChat
             await Task.Delay(130);
             if (playingMessage == null || playing == null) throw new Exception("voice playback " + SendStatus.Text);
             StopPlayback();
+            await CheckMediaAndFriends(root, picture, prepared);
             GoBack();
+            await Until(() => previews.Count == 0, "clear thread previews");
+            Moments_Click(null,null);
+            await WaitDetail();
+            await Snapshot(root,"timeline");
+            if (feed?.Ids.Count != 2 || Posts.Items.Count != 2) throw new Exception("timeline rows");
+            GoBack();
+            if (feed != null || Posts.Items.Count != 0 || Timeline.Visibility == Visibility.Visible)
+                throw new Exception("release timeline");
             client.Mail.Apply(global::Program.FoldPage(), client.Mail.Cursor);
             Render();
             if (FoldGroup.Visibility != Visibility.Visible || conversationRows.Any(x => x.Id == "sun"))

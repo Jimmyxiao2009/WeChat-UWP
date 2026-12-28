@@ -24,7 +24,7 @@ namespace WeChat.Core
         }
 
         internal async Task<byte[]> FetchAsync(ChatMessage item, MediaRef media, ICdnTransport http,
-            CancellationToken ct, IProgress<int> progress)
+            CancellationToken ct, IProgress<int> progress, int maxBytes = CdnChannel.Limit)
         {
             Require(item != null && !item.Recalled && item.ServerId != 0 && item.Card != null, "消息不可用");
             if (item.Type == 34)
@@ -41,7 +41,7 @@ namespace WeChat.Core
             Require(media != null && media.Valid && (media == item.Card.Primary || media == item.Card.Thumbnail ||
                 media == item.Card.Original), "消息缺少可用的媒体地址");
             using (var config = await GetCdnAsync(ct).ConfigureAwait(false))
-                return await new CdnChannel(config, http).Download(media, ct, progress).ConfigureAwait(false);
+                return await new CdnChannel(config, http).Download(media, ct, progress, maxBytes).ConfigureAwait(false);
         }
 
         private static Writer StringField(string value) => new Writer().Text(1, value, 512);

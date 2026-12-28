@@ -144,6 +144,25 @@ namespace WeChat.Core
                 return output.ToArray();
             }
         }
+        internal byte[] ChangeStrings(Dictionary<int, string> changes)
+        {
+            foreach (int tag in changes.Keys) SkString(tag);
+            using (var output = new MemoryStream())
+            {
+                foreach (var f in fields)
+                {
+                    string value;
+                    if (changes.TryGetValue(f.Tag, out value))
+                    {
+                        var encoded = new Writer().Child(f.Tag, new Writer().Bytes(1, Utf8.GetBytes(value))).Build();
+                        output.Write(encoded, 0, encoded.Length);
+                    }
+                    else output.Write(raw, f.Start, f.End - f.Start);
+                }
+                return output.ToArray();
+            }
+        }
+
         internal ulong UInt(int tag) => Optional(tag) ?? throw new InvalidDataException("Missing integer " + tag);
         internal uint UInt32(int tag) => Narrow(UInt(tag));
         internal int Int32(int tag) => unchecked((int)UInt(tag));

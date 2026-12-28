@@ -50,6 +50,9 @@ namespace WeChat
                     var ct = lifetime.Token;
                     var account = client;
                     var box = account.Mail;
+                    // An in-flight refresh may have counted its last page and still
+                    // be saving it. Start this check at a fresh request boundary.
+                    for (int i = 0; i < 250 && syncing; i++) await Task.Delay(200, ct);
                     int previous = syncSuccesses;
                     if (!syncing) Refresh();
                     for (int i = 0; i < 250 && syncing && previous == syncSuccesses; i++) await Task.Delay(200, ct);
@@ -76,6 +79,8 @@ namespace WeChat
                     }
                     catch (Exception ex) { results.Add("silk=" + CheckFailure(ex)); }
                     await SaveLocal();
+                    results.Add("contact-sync=" + peopleStatus + " commands=" + peopleReceived + " invalid=" + peopleErrors +
+                        " contacts=" + box.ContactCount + " empty-pinned-or-folded=" + box.EmptyPinnedOrFolded().Count);
                     results.Add("archive=" + (archive == null ? "off" :
                         HistoryVault.Exists && !archive.SaveFailed ? "ok" : "failed"));
                     ct.ThrowIfCancellationRequested();

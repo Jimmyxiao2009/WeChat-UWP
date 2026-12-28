@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Threading;
@@ -156,8 +157,122 @@ internal static partial class Program
         Reject<InvalidDataException>(() => new Contact("me", Ok().Child(2, new Writer().Child(2, Sk("them"))).Build()));
     }
 
+    private static async Task FriendChecks()
+    {
+        var ct = CancellationToken.None;
+        var fake = new Fake();
+        var user = SettingsRecord("alice", 0xa01, 2).Build();
+        int writes = 0;
+        bool wrong = false, skipUpdate = false;
+        fake.Respond = (op, path, raw) =>
+        {
+            var p = new Proto(raw);
+            if (op == 182)
+                return Ok().UInt(2, 1).Bytes(3, user).UInt(4, 0).Build();
+            writes++;
+            if (op == 3990)
+            {
+                var item = p.Child(3);
+                var flag = item.UInt32(2);
+                Check(path.EndsWith("/batchmodcontacttype") && p.UInt(2) == 1 && item.Text(1) == "alice" &&
+                    (flag == 0x100 || flag == 0x10000 || flag == 0x800000), "one explicit privacy setting");
+                var old = new Proto(user).UInt32(8);
+                if (!wrong) user = new Proto(user).ChangeNumbers(new System.Collections.Generic.Dictionary<int,ulong>
+                    { [8] = item.UInt(3) == 1 ? old | flag : old & ~flag });
+                var echo = wrong ? new Writer().Text(1, "bob", 10).UInt(2, flag).UInt(3, 1).Build() : p.Bytes(3);
+                return Ok().UInt(2, 1).Child(3, new Writer().UInt(1, 0).Bytes(2, echo)).Build();
+            }
+            var inner = p.Child(1).Child(2);
+            Check(op == 681 && inner.UInt(1) == 2, "friend edit operation");
+            var update = inner.Unbuffer(2);
+            var data = new Proto(update);
+            Check(data.Text(125) == "preserved" && data.SkString(1) == "alice" && data.UInt(83) == 2 &&
+                data.Bytes(14).SequenceEqual(new byte[]{1,2}), "friend edit retains unrelated data");
+            if (!skipUpdate) user = update;
+            return new Writer().UInt(1, 0).Child(2, new Writer().UInt(1, 1).UInt(2, 0)).Build();
+        };
+        var a = new AccountClient(fake);
+        Check(await a.ChangeFriendAsync("alice", FriendOption.Star, true, ct) &&
+            new Proto(user).UInt(8) == 0xa41, "star and preserve flags");
+        Check(await a.ChangeFriendAsync("alice", FriendOption.Block, true, ct) &&
+            new Proto(user).UInt(8) == 0xa49 && a.Mail.FindContact("alice").Blocked == true, "block readback");
+        Check(await a.ChangeFriendAsync("alice", FriendOption.Block, true, ct) && writes == 2, "block noop");
+        var saved = Mailbox.RestoreHistory("me", a.Mail.SaveHistory()).FindContact("alice");
+        Check(saved.Blocked == true && saved.Starred == true && saved.OrdinaryFriend, "remember friend state");
+        Reject<InvalidDataException>(()=>saved.FriendChange(FriendOption.Block, false));
+        Check(await a.ChangeFriendAsync("alice", FriendOption.Block, false, ct) &&
+            new Proto(user).UInt(8) == 0xa41, "unblock readback");
+        Check(await a.ChangeRemarkAsync("alice", "备注", "小方", ct) && new Proto(user).SkString(11) == "" &&
+            new Proto(user).SkString(12) == "" && a.Mail.PeerName("alice") == "小方", "set remark");
+        Reject<InvalidDataException>(()=>a.ChangeRemarkAsync("alice", "备注", "过期", ct).GetAwaiter().GetResult());
+        Reject<InvalidDataException>(()=>a.ChangeRemarkAsync("alice", "小方", "a\nb", ct).GetAwaiter().GetResult());
+        Reject<InvalidDataException>(()=>a.ChangeRemarkAsync("alice", "小方", new string('张',90), ct).GetAwaiter().GetResult());
+        Reject<InvalidDataException>(()=>a.ChangeFriendAsync("r@chatroom", FriendOption.Block, true, ct).GetAwaiter().GetResult());
+        Check(writes == 4 && await a.ChangeRemarkAsync("alice", "小方", "", ct) &&
+            a.Mail.PeerName("alice") == "测试用户", "clear remark");
+        foreach (var option in new[] {FriendOption.HideMyPosts, FriendOption.HideTheirPosts, FriendOption.ChatsOnly})
+        {
+            Check(await a.ChangeFriendAsync("alice", option, true, ct), "set individual privacy bit");
+            Check(await a.ChangeFriendAsync("alice", option, false, ct), "clear individual privacy bit");
+        }
+        wrong = true;
+        Reject<InvalidDataException>(() => a.ChangeFriendAsync("alice", FriendOption.HideMyPosts, true, ct).GetAwaiter().GetResult());
+        skipUpdate = true;
+        Check(!await a.ChangeFriendAsync("alice", FriendOption.Star, false, ct) && writes == 13, "no false success, no retry");
+        var guarded = SettingsRecord("alice",1).Child(89, new Writer().Child(2, new Writer().Child(4,new Writer().UInt(1,10))));
+        var named = new Contact(new Proto(guarded.Build()), true).Rename("备注", "x");
+        var decoded = new Proto(new Proto(named).Child(1).Child(2).Unbuffer(2));
+        Check(decoded.SkString(10) == "x" && decoded.Bytes(89).SequenceEqual(new Proto(guarded.Build()).Bytes(89)),
+            "remark version metadata preserved");
+        var full = new Contact(new Proto(SettingsRecord("alice", 0xa01, 128).Build()), true);
+        var starOnly = new Contact(new Proto(new Writer().Child(1,Sk("alice")).UInt(7,64).UInt(8,64)
+            .UInt(82,2).UInt(83,2).Build()));
+        var merged = new Contact(starOnly,full);
+        Check(merged.Starred == true && merged.Saved == false && merged.Pinned == false && merged.Folded == false,
+            "mask with a new value replaces previous flags");
+        var mutedOnly = new Contact(new Proto(new Writer().Child(1,Sk("alice")).UInt(7,512).UInt(8,0).Build()));
+        var changed = new Contact(mutedOnly,merged);
+        Check(changed.Pinned == false && !changed.OrdinaryFriend && changed.Starred == false, "no stale saved friend");
+        var renameOnly = new Contact(new Proto(new Writer().Child(1,Sk("alice")).Child(10,Sk("新备注")).Build()));
+        var renamed = new Contact(renameOnly, full);
+        Check(renamed.Muted == true && renamed.Pinned == true && renamed.OrdinaryFriend && renamed.Remark == "新备注",
+            "name update without a flag record");
+        var reset = new Contact(new Proto(new Writer().Child(1, Sk("alice")).UInt(7, 0).UInt(8, uint.MaxValue).Build()));
+        var cleared = new Contact(reset, full);
+        Check(cleared.Saved == false && cleared.Pinned == false && cleared.Muted == null &&
+            !cleared.OrdinaryFriend, "zero mask explicitly clears old flags");
+        var storedReset = new Contact(cleared.Archive());
+        Check(storedReset.HasFlags && storedReset.FlagMask == 0 && storedReset.Blocked == false &&
+            new Contact(renameOnly.Archive()).Saved == null, "zero and absent flags remain distinct on disk");
+        var unknownGender = new Contact(new Proto(new Writer().Child(1,Sk("alice")).UInt(5,ulong.MaxValue).Build()));
+        Check(unknownGender.Gender == null, "unknown signed gender does not lose profile");
+        var protectedFlags = SettingsRecord("alice",1).Child(89, new Writer().Child(2,
+            new Writer().Child(4, new Writer().UInt(1,8))));
+        Reject<InvalidDataException>(()=>new Contact(new Proto(protectedFlags.Build()),true).Rename("备注","x"));
+    }
+
     private static async Task ReplyChecks()
     {
+        const string nested = "<recordinfo><datalist><dataitem datatype='1'><displayname>小林</displayname>" +
+            "<datadesc>二楼等</datadesc></dataitem></datalist></recordinfo>";
+        var record = "<recorditem><recordinfo><datalist><dataitem datatype='2'><datadesc>private-url</datadesc>" +
+            "<cdndatakey>private-key</cdndatakey></dataitem><dataitem datatype='17'><datatitle>见面</datatitle>" +
+            "<recordxml><![CDATA[" + nested + "]]></recordxml></dataitem>" +
+            "<dataitem datatype='17'><recordxml>invalid</recordxml></dataitem></datalist></recordinfo></recorditem>";
+        foreach (string inner in new[] { "", "<realinnertype>19</realinnertype>", "<realinnertype>6</realinnertype>" })
+        {
+            var text = new ChatMessage("me", "alice", 90, 500, 49, "<appmsg><type>40</type>" + inner + record + "</appmsg>");
+            if (inner.Contains(">6<")) Check(text.Card.Transcript == null, "conflicting large app payload");
+            else Check(text.Card.Kind == "聊天记录" && text.Card.Transcript.Contains("小林：二楼等") &&
+                text.Card.Transcript.Contains("无法展开") && !text.Card.Transcript.Contains("private-") &&
+                text.Matches("二楼等"), "inline long record with bounded nesting");
+        }
+        var quote = "<appmsg><type>57</type><refermsg><type>3</type><displayname>小林</displayname>" +
+            "<content>https://sample.qpic.cn/private-url</content></refermsg></appmsg>";
+        Check(new ChatMessage("me","alice",91,500,49,quote).Description == "小林：[图片]", "quoted media stays private");
+        var fileQuote = quote.Replace("<type>3", "<type>49").Replace("https://sample.qpic.cn/private-url",
+            "<![CDATA[<appmsg><title>会议纪要.pdf</title><type>6</type><appattach><aeskey>private-key</aeskey></appattach></appmsg>]]>");
+        Check(new ChatMessage("me","alice",92,500,49,fileQuote).Description == "小林：[文件] 会议纪要.pdf", "quoted attachment title only");
         var fake = new Fake();
         var client = new AccountClient(fake);
         var box = client.Mail;
@@ -220,10 +335,132 @@ internal static partial class Program
     internal static byte[] FoldPage() => Page(31, Cmd(2, new Writer().Child(1, Sk("sun"))
         .UInt(7, uint.MaxValue).UInt(8, 0x201).UInt(82, ulong.MaxValue).UInt(83, 128)));
 
+    private static async Task ContactRecoveryChecks()
+    {
+        var archive = new Writer().UInt(1, 1).Text(2, "me", 256).Bytes(3, Cursor(1,42));
+        foreach (var id in new[] { "old", "updated", "removed", "deleted" })
+            archive.Child(6, new Writer().Text(1, id, 256).Text(2, "现有昵称", 256).UInt(13, 1).UInt(14, 0));
+        var mailbox = Mailbox.RestoreHistory("me", archive.Build());
+        Check(mailbox.NeedsContactFlags && Mailbox.RestoreHistory("me", mailbox.SaveHistory()).NeedsContactFlags,
+            "incomplete upgrade survives restart");
+        var fake = new Fake();
+        var a = new AccountClient(fake, mailbox);
+        int pass = 0;
+        fake.Respond = (op, path, data) =>
+        {
+            var p = new Proto(data);
+            Check(op == 138 && p.UInt(4) == 7, "flag recovery login scene");
+            if (pass++ == 0)
+            {
+                Check(p.Unbuffer(3).SequenceEqual(new byte[]{0}), "separate recovery key");
+                return Page(1, Cmd(2, SettingsRecord("old", 0x249)), Cmd(2, SettingsRecord("deleted",1)),
+                    Cmd(2, SettingsRecord("updated", 0x49)), Cmd(2, SettingsRecord("removed", 1)),
+                    Cmd(2, SettingsRecord("stranger", 1)), Msg("old", "me", "unrelated", 1, 42));
+            }
+            Check(p.Unbuffer(3).SequenceEqual(Cursor(1, 1)), "recovery continuation");
+            mailbox.Apply(Page(43, Cmd(2, SettingsRecord("updated", 1)),
+                Cmd(4, new Writer().Child(1, Sk("removed")))), mailbox.Cursor);
+            return Page(1, Cmd(4, new Writer().Child(1, Sk("deleted"))));
+        };
+        Check(await a.RecoverContactFlagsAsync(CancellationToken.None) == 1 && pass == 2 &&
+            mailbox.Cursor.SequenceEqual(Cursor(1, 43)) && mailbox.MessageCount == 0 && mailbox.ContactCount == 3,
+            "only missing flags restored");
+        var old = mailbox.FindContact("old");
+        Check(old.OrdinaryFriend && old.Blocked == true && old.Starred == true && old.Nickname == "现有昵称" &&
+            old.Pinned == true && old.Muted == false && old.Remark == null, "flags do not replace newer fields");
+        Check(mailbox.FindContact("updated").Blocked == false && mailbox.FindContact("deleted").Saved == null &&
+            mailbox.FindContact("removed") == null, "newer updates and deletions win");
+        var restored = Mailbox.RestoreHistory("me", mailbox.SaveHistory());
+        Check(!restored.NeedsContactFlags && restored.FindContact("old").Starred == true, "upgrade complete on disk");
+        fake.Respond = (op, path, data) => Ok().UInt(2, 2)
+            .Child(3, SettingsRecord("old", 1)).Child(3, SettingsRecord("updated", 65)).UInt(4,1).UInt(4,0).Build();
+        var result = await a.ContactsAsync(new[] { "old", "updated" });
+        Check(result.Results[0] != 0 && mailbox.FindContact("old").Blocked == true &&
+            mailbox.FindContact("updated").Starred == true, "only accepted profiles enter address book");
+    }
+
+    private static async Task MetadataChecks()
+    {
+        await ContactRecoveryChecks();
+        var box = new Mailbox("me");
+        box.Apply(Page(1, Msg("alice", "me", "hello", 1, 500)), box.Cursor);
+        var fake = new Fake();
+        var ct = CancellationToken.None;
+        byte[] position = new Writer().Child(1, new Writer().UInt(1, 9).UInt(2, ulong.MaxValue)).Build();
+        int calls = 0;
+        fake.Respond = (op, path, payload) =>
+        {
+            var req = new Proto(payload);
+            bool next = calls++ == 1;
+            Check(op == 8674 && path.EndsWith("/contactsync") && req.UInt(2) == (next ? 4u : 7u) &&
+                req.UInt(3) == 0 && req.Bytes(5).SequenceEqual(Cursor(1, 1)), "contactsync context");
+            Check(req.Bytes(4).SequenceEqual(next ? position : Proto.Empty), "independent contact cursor");
+            var record = SettingsRecord(next ? "a@chatroom" : "bob", next ? 0x10000002u : 0x801u);
+            return Ok().UInt(2, next ? 0u : 1u).Bytes(3, position)
+                .Child(4, new Writer().UInt(1, 2).Child(2, record)).Build();
+        };
+        var account = new AccountClient(fake, box);
+        Check((await account.SyncContactsAsync(false, ct)).More, "continue contact page");
+        Check(!(await account.SyncContactsAsync(true, ct)).More, "last contact page");
+        Check(box.FindContact("bob").Pinned == true && box.FindContact("a@chatroom").Folded == true &&
+            box.EmptyPinnedOrFolded().Count == 2, "discover pinned threads without messages");
+        var restored = Mailbox.RestoreHistory("me", box.SaveHistory());
+        Check(restored.ContactCursor.SequenceEqual(position) && restored.ContactCount == 2 &&
+            restored.Cursor.SequenceEqual(Cursor(1, 1)), "contact position recovery");
+        var legacy = new Proto(box.SaveHistory()).ChangeNumbers(new Dictionary<int,ulong> { [10] = 1 });
+        var migrated = Mailbox.RestoreHistory("me", legacy);
+        Check(migrated.ContactCursor.Length == 0 && migrated.ContactCount == 2 && migrated.MessageCount == 1 &&
+            migrated.Cursor.SequenceEqual(box.Cursor), "upgrade refreshes only contact cursor");
+        fake.Respond = (op, path, payload) =>
+        {
+            Check(new Proto(payload).Bytes(4).Length == 0, "manual contact refresh starts from empty");
+            return Ok().UInt(2, 1).Bytes(3, Proto.Empty).Build();
+        };
+        Reject<InvalidDataException>(() => account.SyncContactsAsync(false, ct, true).GetAwaiter().GetResult());
+        Check(box.ContactCursor.SequenceEqual(position), "failed restart preserved cursor");
+        fake.Respond = (op, path, payload) =>
+        {
+            var req = new Proto(payload);
+            Check(req.Bytes(4).Length == 0 && req.UInt(2) == 7, "restart asks for first page");
+            return Ok().UInt(2, 1).Bytes(3, position).Child(4,
+                new Writer().UInt(1, 2).Child(2, SettingsRecord("bob", 0x841))).Build();
+        };
+        Check((await account.SyncContactsAsync(false, ct, true)).More && box.FindContact("bob").Starred == true &&
+            box.Cursor.SequenceEqual(restored.Cursor), "full refresh can safely reach old position");
+        Reject<InvalidDataException>(() => SyncPage.CheckContactCursor(position.Concat(position).ToArray()));
+        Reject<InvalidDataException>(() => box.ApplyPage(Ok().UInt(2, 1).Bytes(3, position).Build(),
+            position, false, true, false, true));
+        Reject<InvalidDataException>(() => box.ApplyPage(Ok().UInt(2, 0).Bytes(3, Proto.Empty)
+            .Child(4, new Writer().UInt(1, 5).Bytes(2, Proto.Empty)).Build(), position, false, true, false, true));
+        Check(box.ContactCursor.SequenceEqual(position) && box.MessageCount == 1, "contact rollback");
+        const string system = "<sysmsg type='sysmsgtemplate'><sysmsgtemplate><content_template type='tmpl_type_profile'>" +
+            "<template>$name$修改群名为“$label$”</template><link_list><link type='link_profile' name='name'>" +
+            "<memberlist><member><username>wxid_somebody</username><nickname>小方</nickname></member></memberlist></link>" +
+            "<link type='link_plain' name='label'><plain>骑行群</plain></link></link_list></content_template></sysmsgtemplate></sysmsg>";
+        const string pin = "<sysmsg type='mmchatroomtopmsg'><mmchatroomtopmsg><op>1</op><username>me</username>" +
+            "</mmchatroomtopmsg></sysmsg>";
+        const string pat = "<sysmsg type='pat'><pat><fromusername>bob</fromusername><pattedusername>me</pattedusername>" +
+            "<template>$" + "{bob}拍了拍$" + "{me}</template></pat></sysmsg>";
+        string auxiliary = "<sysmsg type='dynacfg'>" + string.Concat(Enumerable.Repeat("<param/>", 500)) + "</sysmsg>";
+        var result = box.Apply(Page(2,
+            Msg("a@chatroom", "me", "a@chatroom:\n" + system, 21, 501, 10002),
+            Msg("a@chatroom", "me", pin, 22, 502, 10002), Msg("bob", "me", pat, 23, 503, 10002),
+            Msg("bob", "me", auxiliary, 24, 504, 10002), Msg("bob", "me", "<broken", 25, 505, 49)),
+            box.Cursor, deferInvalid: true);
+        Check(result.Notices == 3 && result.OtherControls == 1 && result.Invalid == 1 && result.Issues == "m49-xml×1",
+            "notice classification and bounded error metadata");
+        Check(box.History("a@chatroom").First().Preview == "你置顶了一条群消息" &&
+            box.History("a@chatroom").Last().Preview == "小方修改群名为“骑行群”", "notice placeholders");
+        Check(box.History("bob").First().Preview == "备注拍了拍你" && box.Conversations().First(c => c.Peer == "bob").Unread == 0,
+            "pat uses local display names");
+        Check(Mailbox.RestoreHistory("me", box.SaveHistory()).Search("修改群名").Count == 1 &&
+            box.EmptyPinnedOrFolded().Count == 0, "stored notices do not duplicate empty threads");
+    }
+
     private sealed class LoopCdn : ICdnTransport
     {
         internal byte[] Data, Small, Mid;
-        internal bool WrongOffset, Fail;
+        internal bool WrongOffset, Fail, MixedFormats;
         internal int Posts;
 
         public Task<byte[]> Post(string ip, string path, int sequence, byte[] body, CancellationToken token)
@@ -258,6 +495,11 @@ internal static partial class Program
                 long kind = f.Number("filetype");
                 byte[] payload = kind == 3 ? Small : kind == 2 && Mid != null ? Mid : Data;
                 end = Math.Min(end, payload.Length - 1);
+                if (MixedFormats)
+                {
+                    reply.Set("rsppicformat", from == 0 ? 1 : 2);
+                    reply.Set("substituteftype", 1);
+                }
                 reply.Set("totalsize", payload.Length);
                 var chunk = new byte[end - from + 1];
                 Buffer.BlockCopy(payload, from, chunk, 0, chunk.Length);
@@ -282,6 +524,7 @@ internal static partial class Program
         var bytes = new MemoryStream();
         string voiceId = null;
         bool badReceipt = false;
+        int blanks = 0, voiceCalls = 0;
         fake.Respond = (op, path, raw) =>
         {
             var p = new Proto(raw);
@@ -311,7 +554,10 @@ internal static partial class Program
             if (op == 128)
             {
                 int pos = (int)p.UInt(2);
-                var part = audio.Skip(pos).Take((int)p.UInt(3)).ToArray();
+                ++voiceCalls;
+                bool empty = blanks > 0 && (pos == 32768 || blanks > 10);
+                if (empty) --blanks;
+                var part = empty ? Proto.Empty : audio.Skip(pos).Take((int)p.UInt(3)).ToArray();
                 return new Writer().Child(9, new Writer().UInt(1, 0)).UInt(2, (uint)pos)
                     .Buffer(7, part).UInt(11, badReceipt ? 99u : p.UInt(6)).Build();
             }
@@ -353,6 +599,9 @@ internal static partial class Program
         Check((await client.FetchAsync(image, image.Card.Original, cdn, ct, null)).SequenceEqual(source), "original photo");
         Check((await client.FetchAsync(image, image.Card.Primary, cdn, ct, null)).SequenceEqual(photo.Standard), "standard photo");
         Check((await client.FetchAsync(image, image.Card.Thumbnail, cdn, ct, null)).SequenceEqual(photo.Thumbnail), "thumbnail");
+        cdn.MixedFormats = true;
+        Reject<InvalidDataException>(() => client.FetchAsync(image, image.Card.Original, cdn, ct, null).GetAwaiter().GetResult());
+        cdn.MixedFormats = false;
         var voice = await client.SendVoiceAsync("peer", audio, 24500, ct);
         Check(voice.Card.DurationMs == 24500 && voice.ServerId == 301 && bytes.ToArray().SequenceEqual(audio), "sent voice");
         var box = client.Mail;
@@ -360,11 +609,231 @@ internal static partial class Program
             Msg("bob", "me", "<appmsg><type>40</type></appmsg>", 19, 91, 49)), box.Cursor);
         var incoming = box.History("bob")[1];
         Check((await client.DownloadVoiceAsync(incoming, ct)).SequenceEqual(audio), "voice download ranges");
+        voiceCalls = 0;
+        blanks = 2;
+        Check((await client.DownloadVoiceAsync(incoming, ct)).SequenceEqual(audio) && voiceCalls == 5,
+            "temporary empty voice responses retried at same position");
+        voiceCalls = 0;
+        blanks = 3;
+        Check((await client.DownloadVoiceAsync(incoming, ct)).SequenceEqual(audio.Take(32768)) && voiceCalls == 4,
+            "three trailing empty chunks signal shorter transcoded stream");
+        blanks = 20;
+        Reject<InvalidDataException>(() => client.DownloadVoiceAsync(incoming, ct).GetAwaiter().GetResult());
+        blanks = 0;
         badReceipt = true;
         Reject<InvalidDataException>(() => client.DownloadVoiceAsync(incoming, ct).GetAwaiter().GetResult());
         Check((await client.DownloadAttachmentAsync(box.History("bob")[0], ct)).SequenceEqual(Hex("abcd9876")), "oversize attachment chunks");
         Check(MessageCard.WebLink("javascript:xxx") == null && MessageCard.WebLink("http://localhost/") == null &&
             MessageCard.WebLink("https://abc@example.test/") == null && MessageCard.WebLink("https://example.test/") != null,
             "external URL allowlist");
+    }
+    private static async Task StickerSendChecks()
+    {
+        var ct = CancellationToken.None;
+        var bytes = Proto.Utf8.GetBytes("GIF89a").Concat(Enumerable.Range(0, 9011).Select(n => (byte)n)).ToArray();
+        string digest = CdnChannel.Digest(bytes);
+        Check(AccountClient.StickerFormat(bytes) == 2 &&
+            AccountClient.StickerFormat(Hex("89504e470d0a1a0a00000000")) == 1 &&
+            AccountClient.StickerFormat(Hex("ffd8ff000000000000000000")) == 5, "sendemoji formats");
+        Reject<InvalidDataException>(() => AccountClient.StickerFormat(new byte[48]));
+        string tag = null;
+        uint offset = 0;
+        int calls = 0;
+        var fake = new Fake();
+        var a = new AccountClient(fake);
+        fake.Respond = (op, path, body) =>
+        {
+            var p = new Proto(body);
+            var item = p.Child(3);
+            var part = item.Unbuffer(4);
+            if (tag == null) tag = item.Text(9);
+            Check(op == 175 && path.EndsWith("/sendemoji") && p.UInt(2) == 1 && item.Text(1) == digest &&
+                item.UInt(2) == offset && item.UInt(3) == (uint)bytes.Length && item.UInt(5) == 2 &&
+                item.Text(6) == "alice" && item.Text(9) == tag && tag.Length == 32, "single sticker identity");
+            Check(part.SequenceEqual(bytes.Skip((int)offset).Take(calls == 0 ? 0 : 8192)), "exact sticker chunk");
+            offset += calls++ == 0 ? 17u : (uint)part.Length;
+            var ack = new Writer().UInt(1, 0).UInt(2, offset).UInt(3, (uint)bytes.Length)
+                .Text(4, digest.ToUpperInvariant(), 32).UInt(5, 0);
+            if (offset == bytes.Length) ack.UInt(6, ulong.MaxValue);
+            return Ok().UInt(2, 1).Child(3, ack).Build();
+        };
+        var sent = await a.SendStickerAsync("alice", bytes, bytes, ct);
+        Check(calls == 3 && sent.ServerId == ulong.MaxValue && sent.IsSticker && sent.Outgoing &&
+            StickerData.IsComplete(sent.Card, sent.InlineData) && !StickerData.IsComplete(sent.Card, new byte[bytes.Length]),
+            "confirmed sticker preview only after full acknowledgement");
+        calls = 0;
+        foreach (var failure in new[]{"id", "wrong", "repeated", "position", "total"})
+        {
+            fake.Respond = (op, path, body) =>
+            {
+                calls++;
+                var result = new Writer().UInt(1, 0).UInt(2, (uint)bytes.Length + (failure == "position" ? 1u : 0u))
+                    .UInt(3, failure == "total" ? 0 : (uint)bytes.Length)
+                    .Text(4, failure == "wrong" ? new string('0', 32) : digest, 32).UInt(5,0);
+                if (failure != "id") result.UInt(6,123);
+                var reply = Ok().UInt(2,1).Child(3,result);
+                if (failure == "repeated") reply.Child(3,result);
+                return reply.Build();
+            };
+            Reject<InvalidDataException>(() => a.SendStickerAsync("alice",bytes,bytes,ct).GetAwaiter().GetResult());
+        }
+        fake.Respond = (op, path, body) =>
+        {
+            calls++;
+            return Ok().UInt(2,1).Child(3,new Writer().UInt(1, 0).UInt(2, 0).UInt(3, (uint)bytes.Length)
+                .Text(4, digest, 32).UInt(5,0)).Build();
+        };
+        Reject<InvalidDataException>(() => a.SendStickerAsync("alice",bytes,bytes,ct).GetAwaiter().GetResult());
+        Reject<OperationCanceledException>(() => a.SendStickerAsync("alice",bytes,bytes,new CancellationToken(true))
+            .GetAwaiter().GetResult());
+        Check(calls == 7 && a.Mail.MessageCount == 1, "no retries or false acknowledgement");
+    }
+
+    private static async Task StickerChecks()
+    {
+        await StickerSendChecks();
+        var ct = CancellationToken.None;
+        var plain = Proto.Utf8.GetBytes("synthetic-sticker");
+        string digest = CdnChannel.Digest(plain), key = new string('3', 32);
+        string address = "http://emoji.qpic.cn/image";
+        var data = CdnChannel.Transform(plain, CdnChannel.Key(key), true, true);
+        string sticker = "<msg><emoji width='240' height='120' len='" + plain.Length + "' md5='" + digest +
+            "' aeskey='" + key + "' cdnurl='" + address + "' encrypturl='http://cdn.wechat.com/media'/></msg>";
+        var item = new ChatMessage("me", "alice", 12, 113, 47, sticker);
+        var card = item.Card;
+        Check(item.IsSticker && card.HasSticker && card.Link == null && card.PreviewWidth == 240 && card.PreviewHeight == 120,
+            "sticker dimensions and private source");
+        int requests = 0;
+        var first = await StickerData.Fetch(card, plain.Length, ct, (uri, limit, token) =>
+        {
+            requests++;
+            Check(uri == card.EncryptedSticker && limit == plain.Length + 16, "bounded encrypted sticker preferred");
+            return Task.FromResult(data);
+        });
+        Check(requests == 1 && first.SequenceEqual(plain), "decrypt validated sticker");
+        requests = 0;
+        var next = await StickerData.Fetch(card, plain.Length, ct, (uri, limit, token) =>
+        {
+            if (++requests == 1) return Task.FromResult(new byte[4]);
+            Check(uri.AbsoluteUri == address && limit == plain.Length, "fallback with supplied scheme");
+            return Task.FromResult(plain);
+        });
+        Check(requests == 2 && next.SequenceEqual(plain), "verified alternate");
+        Reject<InvalidDataException>(() => StickerData.Fetch(card, plain.Length - 1, ct, (uri,n,t) =>
+            { throw new Exception("too large"); }).GetAwaiter().GetResult());
+        Reject<InvalidDataException>(() => StickerData.Fetch(card, plain.Length, ct, (uri,n,t) =>
+            Task.FromResult(new byte[n+1])).GetAwaiter().GetResult());
+        Reject<InvalidDataException>(() => StickerData.Fetch(card, plain.Length, ct, (uri,n,t) =>
+            Task.FromResult(new byte[plain.Length])).GetAwaiter().GetResult());
+        Reject<OperationCanceledException>(() => StickerData.Fetch(card, plain.Length, new CancellationToken(true),
+            (uri,n,t) => { throw new Exception("cancelled"); }).GetAwaiter().GetResult());
+        string alt = "<emoji len='800' aeskey='" + key + "' externmd5='" + digest +
+            "' externurl='https://cdn.qpic.cn/external'/>";
+        var alternate = new ChatMessage("me","alice",13,115,47,alt).Card;
+        Check((await StickerData.Fetch(alternate, plain.Length, ct, (uri,n,t) => Task.FromResult(data))).SequenceEqual(plain),
+            "external rendition uses its own digest and length");
+        foreach (var unsafeUrl in new[]{"file:///c:/file", "http://127.0.0.1", "http://example.qpic.cn:9191/a",
+            "http://qpic.cn.attacker.example", "http://evil.com@cdn.qpic.cn/", "https://qpic.cn/",
+            "https://x.qq.com/image", "https://broken..qpic.cn/", "https://x.qpic.cn/#test", "https://x.qpic.cn/\rx"})
+            Check(MessageCard.StickerUri(unsafeUrl) == null, "invalid sticker URL");
+        var metadata = new Writer().Text(1, digest, 32).Text(2, address, 256).Build();
+        string shared = "<appmsg><type>8</type><url>https://example.com/</url><appattach><totallen>" +
+            plain.Length + "</totallen><emoticonmd5>" + digest + "</emoticonmd5><emojiinfo>" +
+            Convert.ToBase64String(metadata) + "</emojiinfo></appattach></appmsg>";
+        var message = new ChatMessage("me", "alice", 91, 120, 49, shared);
+        Check(message.IsSticker && message.Card.HasSticker && message.Card.Link == null &&
+            message.Card.StickerSource.AbsoluteUri == address, "shared emoji carrier");
+        Check(!new ChatMessage("me","alice",92,121,49,shared.Replace(digest, key)).Card.HasSticker,
+            "shared emoji mismatched metadata");
+        var image = new ChatMessage("me","alice",93,125,3,"<img aeskey='" + key + "' md5='" + digest +
+            "' cdnthumbwidth='230' cdnthumbheight='140' cdnmidimgurl='mid' cdnbigimgurl='full'/>");
+        Check(image.Card.Primary.Md5 == null && image.Card.Original.Md5 == digest && image.Card.PreviewWidth == 230,
+            "original digest not applied to standard picture");
+        var jpeg = Hex("ffd8ffe00006ffd90102ffc0000b080001000101011100ffda0008010100003f0012ff0034ffd056ffd9abcd");
+        Check(CdnChannel.CompleteJpeg(jpeg) && !CdnChannel.CompleteJpeg(jpeg.Take(jpeg.Length - 4).ToArray()) &&
+            !CdnChannel.CompleteJpeg(Hex("ffd8ffe00006ffd90102ffd9")), "JPEG marker walk and trailing bytes");
+        foreach (int kind in new[]{1,2,3})
+        {
+            var file = new MediaRef(kind, "id", key, jpeg.Length - 2, kind == 1 ? digest : null);
+            CdnChannel.VerifyDownload(jpeg, file, 1, kind);
+            Reject<InvalidDataException>(() => CdnChannel.VerifyDownload(jpeg, file, 0, kind));
+            Reject<InvalidDataException>(() => CdnChannel.VerifyDownload(jpeg, file, 1, 0));
+            Reject<InvalidDataException>(() => CdnChannel.VerifyDownload(jpeg.Take(12).ToArray(), file, 1, kind));
+        }
+        Reject<InvalidDataException>(() => CdnChannel.VerifyDownload(jpeg, new MediaRef(3, "id", key, 1, digest), 1, 3));
+        Reject<InvalidDataException>(() => CdnChannel.VerifyDownload(jpeg, new MediaRef(1, "id", key, jpeg.Length, digest), 1, 1));
+        Reject<InvalidDataException>(() => CdnChannel.VerifyDownload(jpeg, new MediaRef(1, "id", key, 0, digest), 1, 1));
+        Reject<InvalidDataException>(() => CdnChannel.VerifyDownload(jpeg, new MediaRef(5, "id", key, 1), 1, 5));
+    }
+
+    private static Writer DemoPost(string owner, ulong id, int images = 0)
+    {
+        var items = string.Concat(Enumerable.Range(0, images).Select(i =>
+            "<media><type>2</type><thumb enc_idx='2' key='1' token='a+b'>http://sample.qpic.cn/t" +
+            i + "?other=yes&amp;idx=0</thumb><url>https://sample.qpic.cn/p" + i + "</url></media>"));
+        var xml = "<SnsDataItem><TimelineObject><contentDesc>骑行到湖边，刚好赶上日落。</contentDesc>" +
+            "<location poiName='湖滨公园'/><ContentObject><type>3</type><title>周末骑行记</title>" +
+            "<contentUrl>https://example.com/trail</contentUrl><mediaList>" + items +
+            "</mediaList></ContentObject></TimelineObject></SnsDataItem>";
+        return new Writer().UInt(1, id).Text(2, owner, 64).Text(3, "小林", 30)
+            .UInt(4, (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds()).Buffer(5, Proto.Utf8.GetBytes(xml))
+            .UInt(7, 1).UInt(10, 2).Child(9, new Writer().Text(1,"bo",64).Text(2,"阿波",30))
+            .Child(12, new Writer().Text(1,"bo",64).Text(2,"阿波",30).Text(5,"下次一起！",80))
+            .Child(12, new Writer().Text(1,owner,64).Text(2,"小林",30).Text(9,"bo",64).Text(5,"好呀",60))
+            .Child(12, new Writer().Text(5,"removed",30).UInt(13,1));
+    }
+
+    private static async Task MomentChecks()
+    {
+        var ct = CancellationToken.None;
+        var fake = new Fake();
+        int requests = 0;
+        fake.Respond = (op, path, data) =>
+        {
+            var req = new Proto(data);
+            Check(op == 212 && path.EndsWith("/mmsnsuserpage") && req.Text(3) == "alice" &&
+                req.Bytes(2).Length == 0 && req.UInt(9) == 0, "album request");
+            if (++requests == 1)
+            {
+                Check(req.UInt(4) == 0, "first album page");
+                return Ok().Child(4, DemoPost("alice", 81, 3)).Child(4, DemoPost("other", 79))
+                    .Child(4, DemoPost("alice", 81)).UInt(11, 77).Build();
+            }
+            Check(req.UInt(4) == 77, "album continuation");
+            return new Writer().Child(1, new Writer().UInt(1, 2001)).Child(4,DemoPost("alice",76))
+                .Text(12, "仅展示最近三天", 120).Build();
+        };
+        var account = new AccountClient(fake);
+        var album = await account.AlbumAsync("alice", null, ct);
+        Check(album.Skipped == 1 && album.Posts.Count == 1 && album.More && album.NextId == 77, "album isolation and dedup");
+        var post = album.Posts[0];
+        Check(post.Responses.Count == 2 && post.Responses[1].ReplyTo == "bo" && post.LikedBy.Single().Nickname == "阿波",
+            "visible comments, replies and likes");
+        Check(post.Location == "湖滨公园" && post.Body.Contains("周末骑行记") &&
+            post.Link.Host == "example.com" && post.Media.Count == 3, "post projection");
+        var source = post.Media[0].Thumbnail;
+        Check(source.Address.AbsoluteUri == "https://sample.qpic.cn/t0?other=yes&idx=2&token=a%2Bb", "media arguments");
+        // Upstream wechat-media/tests/fixtures/channels-prefix-vectors.json, synthetic seed 1.
+        var input = new byte[131072];
+        source.Decode(input, true, 0);
+        using (var sha = System.Security.Cryptography.SHA256.Create())
+            Check(CdnChannel.Hex(sha.ComputeHash(input)) == "39d98f5b25cc52f0996f7ef9e1022156cb029901be6a11ebbdd7469c6ffd5839",
+                "authorized media stream matches upstream fixture");
+        source.Decode(input, true, 0);
+        Check(input.All(n => n == 0), "media stream round trip");
+        var clip = new MomentMedia(System.Xml.Linq.XElement.Parse("<media><type>6</type><url key='1'>https://m.qpic.cn/v</url></media>"));
+        clip.Full.Decode(input, false, 5);
+        Check(input.Take(5).SequenceEqual(Hex("e19ed5d2ca")) && input.Skip(5).All(n => n == 0), "video prefix only");
+        Reject<InvalidDataException>(() => post.Media[0].Full.Decode(input, true, 0));
+        foreach (var bad in new[]{"file:///x", "https://qpic.cn.attacker.example/", "https://10.0.0.1/", "http://cdn.qpic.cn:89/a"})
+            Check(MomentSource.Read(new System.Xml.Linq.XElement("thumb",bad),false,null) == null, "unsafe feed media");
+        var second = await account.AlbumAsync("alice", album, ct);
+        Check(!second.More && second.Notice == "仅展示最近三天" && second.Posts.Single().Id == 76, "limited album footer");
+        Reject<InvalidDataException>(() => account.AlbumAsync("alice", second, ct).GetAwaiter().GetResult());
+        Reject<InvalidDataException>(() => account.AlbumAsync("bob", album, ct).GetAwaiter().GetResult());
+        Reject<InvalidDataException>(() => account.AlbumAsync("r@chatroom", null, ct).GetAwaiter().GetResult());
+        Reject<ArgumentException>(() => account.MomentsAsync(album, ct).GetAwaiter().GetResult());
+        Reject<InvalidDataException>(() => new MomentsPage("me", Ok().UInt(11,77).Build(), album, "alice"));
+        Check(requests == 2, "rejected continuations did not issue requests");
     }
 }

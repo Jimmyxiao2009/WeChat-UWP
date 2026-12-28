@@ -75,7 +75,7 @@ namespace WeChat.Core
             Require(total > 0 && total <= 4 * 1024 * 1024, "语音长度异常");
             using (var output = new MemoryStream())
             {
-                int requests = 0;
+                int requests = 0, empty = 0;
                 while (output.Length < total)
                 {
                     Require(++requests <= 256, "语音分片过多");
@@ -89,8 +89,16 @@ namespace WeChat.Core
                     Require(p.Optional(10) != 1 && (echo == 0 || echo == message.ServerId) &&
                         (p.Optional(2) ?? offset) == offset, "收到不匹配的语音分片");
                     var chunk = p.MaybeBytes(7) == null ? Empty : p.Child(7).MaybeBytes(2) ?? Empty;
-                    if (chunk.Length == 0 && output.Length > 0) break;
-                    Require(chunk.Length > 0 && output.Length + chunk.Length <= 4 * 1024 * 1024, "语音数据不可用");
+                    // Transcoded clips may end before the advertised byte length.
+                    // Probe the same offset up to three times before accepting EOF.
+                    if (chunk.Length == 0)
+                    {
+                        if (++empty < 3) continue;
+                        Require(output.Length > 0, "未收到语音数据");
+                        break;
+                    }
+                    empty = 0;
+                    Require(output.Length + chunk.Length <= 4 * 1024 * 1024, "语音数据不可用");
                     output.Write(chunk, 0, chunk.Length);
                     progress?.Report((int)Math.Min(100, output.Length * 100 / total));
                 }
