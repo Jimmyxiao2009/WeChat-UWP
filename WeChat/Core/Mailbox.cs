@@ -86,6 +86,10 @@ namespace WeChat.Core
         private readonly object gate = new object();
         private readonly Dictionary<string, ThreadState> chats = new Dictionary<string, ThreadState>();
         private readonly Dictionary<string, Contact> contacts = new Dictionary<string, Contact>();
+        // Room aliases are private to this account and this room. Keep full snapshots
+        // bounded on phones, and never copy an alias into the global contact list.
+        private readonly Dictionary<string, RoomRoster> rooms = new Dictionary<string, RoomRoster>();
+        private readonly LinkedList<string> recentRooms = new LinkedList<string>();
         private readonly List<SyncCommand> pending = new List<SyncCommand>();
         private byte[] cursor = Proto.Empty;
         private int pendingBytes;
@@ -103,6 +107,82 @@ namespace WeChat.Core
                 contacts.TryGetValue(id, out value);
                 return value;
             }
+        }
+
+        internal void CacheRoom(RoomRoster room)
+        {
+            lock (gate)
+            {
+                rooms[room.Id] = room;
+                recentRooms.Remove(room.Id);
+                recentRooms.AddFirst(room.Id);
+                while (rooms.Count > 24 || (rooms.Count > 1 && rooms.Values.Sum(r => r.Members.Count) > 12000))
+                    ForgetRoom(recentRooms.Last.Value);
+            }
+        }
+
+        private void ForgetRoom(string id)
+        {
+            if (rooms.Remove(id)) recentRooms.Remove(id);
+        }
+
+        public RoomRoster FindRoom(string id)
+        {
+            lock (gate)
+            {
+                RoomRoster room;
+                rooms.TryGetValue(id, out room);
+                return room;
+            }
+        }
+
+        private static string Label(string id, params string[] candidates)
+        {
+            foreach (var value in candidates)
+            {
+                if (string.IsNullOrWhiteSpace(value)) continue;
+                var name = value.Trim();
+                if (name != id && !name.StartsWith("wxid_", StringComparison.OrdinalIgnoreCase) &&
+                    !ChatMessage.Group(name)) return name.Replace('\r', ' ').Replace('\n', ' ');
+            }
+            return null;
+        }
+
+        private string MemberLabel(RoomRoster room, string sender)
+        {
+            RoomMember member = null;
+            if (room != null) room.Members.TryGetValue(sender, out member);
+            var person = FindContact(sender);
+            return Label(sender, person?.Remark, member?.RoomName, member?.Nickname, person?.Nickname);
+        }
+
+        public string SenderName(ChatMessage message)
+        {
+            if (message.Type == 10000 || message.Sender == null) return "系统消息";
+            if (message.Outgoing || message.Sender == Account) return "我";
+            if (!ChatMessage.Group(message.Peer)) return PeerName(message.Sender);
+            return MemberLabel(FindRoom(message.Peer), message.Sender) ?? "群成员";
+        }
+
+        public string PeerName(string id)
+        {
+            if (id == "filehelper") return "文件传输助手";
+            var contact = FindContact(id);
+            var name = Label(id, contact?.Remark, contact?.Nickname);
+            if (!ChatMessage.Group(id)) return name ?? id;
+            if (name != null) return name;
+            var room = FindRoom(id);
+            if (room == null) return "群聊";
+            var names = room.Members.Keys.Where(k => k != Account).OrderBy(k => k, StringComparer.Ordinal)
+                .Select(k => MemberLabel(room, k)).Where(n => n != null).Take(4).ToList();
+            return names.Count == 0 ? "群聊" : string.Join("、", names.Take(3)) + (names.Count > 3 ? "…" : "");
+        }
+
+        public string Summary(ChatMessage message)
+        {
+            if (!ChatMessage.Group(message.Peer) || message.Type == 10000 || message.Outgoing)
+                return message.Preview;
+            return SenderName(message) + "：" + message.Preview;
         }
 
         public IReadOnlyList<Contact> Contacts(string query = "")
@@ -196,7 +276,7 @@ namespace WeChat.Core
                             break;
                         case 4:
                             var id = Contact.DeletedId(new Proto(cmd.Payload));
-                            updates.Add(() => contacts.Remove(id));
+                            updates.Add(() => { contacts.Remove(id); ForgetRoom(id); });
                             break;
                         case 5:
                             var raw = new Proto(cmd.Payload);

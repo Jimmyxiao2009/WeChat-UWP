@@ -299,6 +299,68 @@ internal static class Program
             => Task.FromResult(Respond(operation, path, request));
     }
 
+    internal const string DemoRoom = "demo@chatroom";
+    internal static AccountClient Demo()
+    {
+        var fake = new Fake();
+        fake.Respond = (op, path, request) =>
+        {
+            var p = new Proto(request);
+            if (op != 551 || !path.EndsWith("/getchatroommemberdetail") ||
+                p.Text(2) != DemoRoom || p.UInt(3) != 0) throw new Exception("unexpected room request");
+            var members = new Writer().UInt(1, 4)
+                .Child(2, new Writer().Text(1, "me", 256).UInt(6, 0))
+                .Child(2, new Writer().Text(1, "wxid_guest", 256).Text(2, "小林", 256).Text(3, "林同学", 256).UInt(6, 0))
+                .Child(2, new Writer().Text(1, "alice", 256).Text(2, "Alice", 256).Text(3, "群里小艾", 256).UInt(6, 0))
+                .Child(2, new Writer().Text(1, "bo", 256).Text(2, "阿波", 256).Text(3, "  ", 256).UInt(6, 0));
+            return Ok().Text(2, DemoRoom, 256).UInt(3, 1).Child(4, members).Build();
+        };
+        var client = new AccountClient(fake);
+        uint t = (uint)DateTimeOffset.Now.ToUnixTimeSeconds();
+        client.Mail.Apply(Page(1,
+            Cmd(2, new Writer().Child(1, Sk(DemoRoom)).Child(2, Sk("周末骑行小组")).UInt(7, 0x800).UInt(8, 0x800).UInt(17, 0)),
+            Cmd(2, new Writer().Child(1, Sk("alice")).Child(2, Sk("Alice")).Child(10, Sk("小艾"))),
+            Cmd(2, new Writer().Child(1, Sk("sun")).Child(2, Sk("向日葵"))),
+            Msg("sun", "me", "下次再聊！", 1, t - 84000),
+            Msg("alice", "me", "照片整理好啦", 2, t - 3500),
+            Msg(DemoRoom, "me", "alice:\n明天几点出发？", 3, t - 690),
+            Msg("me", DemoRoom, "九点在公园南门见吧", 4, t - 660),
+            Msg(DemoRoom, "me", "bo:\n好呀！", 5, t - 620),
+            Msg(DemoRoom, "me", "wxid_guest:\n天气不错，我们沿河骑一圈，记得带水和头盔。", 6, t - 2)),
+            client.Mail.Cursor);
+        return client;
+    }
+
+    private static async Task RoomNames()
+    {
+        var client = Demo();
+        var box = client.Mail;
+        var history = box.History(DemoRoom);
+        Check(box.SenderName(history[0]) == "群成员" && !box.Summary(history[0]).Contains("wxid_"), "no ID flash");
+        Check(box.PeerName(DemoRoom) == "周末骑行小组", "group title independent of members");
+        var room = await client.RoomAsync(DemoRoom);
+        Check(box.SenderName(history[0]) == "林同学", "non-friend room alias arrives late");
+        Check(box.Summary(history[0]) == "林同学：" + history[0].Preview, "same name in thread");
+        Check(box.SenderName(history[1]) == "阿波", "blank room alias falls back to nickname");
+        Check(box.SenderName(history[2]) == "我" && box.Summary(history[2]) == history[2].Body, "own messages");
+        Check(box.SenderName(history[3]) == "小艾", "remark precedes room alias");
+        Check(box.FindContact("wxid_guest") == null && box.FindRoom(DemoRoom) == room, "no global alias leak");
+        var other = "other@chatroom";
+        box.Apply(Page(2, Msg(other, "me", "wxid_guest:\nhi", 7, 300),
+            Msg(other, "me", "系统提示", 8, 301, 10000)), box.Cursor);
+        var second = box.History(other);
+        Check(box.Summary(second[0]) == "系统提示" && box.SenderName(second[1]) == "群成员", "system and separate room");
+        box.CacheRoom(new RoomRoster(other, Ok().UInt(3, 2).Child(4, new Writer().Child(2,
+            new Writer().Text(1, "wxid_guest", 256).Text(2, "小林", 256).Text(3, "林老师", 256).UInt(6, 0))).Build()));
+        Check(box.SenderName(second[1]) == "林老师" && box.SenderName(history[0]) == "林同学", "distinct aliases");
+        Check(box.PeerName(other) == "林老师", "unnamed group title");
+        box.Apply(Page(3, Cmd(2, new Writer().Child(1, Sk("wxid_guest")).Child(10, Sk("邻居")))), box.Cursor);
+        Check(box.SenderName(history[0]) == "邻居", "late contact remark");
+        box.Apply(Page(4, Cmd(4, new Writer().Child(1, Sk("wxid_guest"))), Cmd(4, new Writer().Child(1, Sk(other)))), box.Cursor);
+        Check(box.SenderName(second[1]) == "群成员" && box.SenderName(history[0]) == "林同学", "deleted room invalidation");
+        Check(new Mailbox("else").FindRoom(DemoRoom) == null, "account isolation");
+    }
+
     private static async Task Client()
     {
         var fake = new Fake();
@@ -450,6 +512,7 @@ internal static class Program
         Vectors();
         Conversations();
         People();
+        RoomNames().GetAwaiter().GetResult();
         ReadState();
         Login();
         Client().GetAwaiter().GetResult();

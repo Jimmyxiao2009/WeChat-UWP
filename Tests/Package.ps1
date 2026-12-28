@@ -49,6 +49,15 @@ foreach ($arch in 'ARM','x86') {
     foreach ($file in $runtime) { Copy-Item -LiteralPath $file.FullName -Destination $deps }
     Copy-Item "$root\INSTALL.md" $dir
     $zip = Join-Path $dist "$name.zip"
+    $files = @(Get-ChildItem -LiteralPath $deps -Recurse -File -Force)
+    if ($files.Count -ne 3 -or @($files | Where-Object { $_.Name -notin $runtime.Name }).Count) {
+        throw 'Unexpected files in dependency folder'
+    }
     Compress-Archive -LiteralPath $app,$cer,$deps,"$dir\INSTALL.md" -DestinationPath $zip -Force
     Get-FileHash $zip -Algorithm SHA256 | Format-List Hash,Path
 }
+$hashes = foreach ($arch in 'ARM','x86') {
+    $name = "WeChat-UWP-$version-$arch.zip"
+    (Get-FileHash -LiteralPath "$dist\$name" -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $name
+}
+Set-Content -LiteralPath "$dist\SHA256SUMS.txt" -Value $hashes -Encoding ASCII

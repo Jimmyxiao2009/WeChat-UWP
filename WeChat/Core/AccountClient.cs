@@ -130,7 +130,10 @@ namespace WeChat.Core
             var request = new Writer().Bytes(1, transport.CreateBaseRequest())
                 .Text(2, id, 256).UInt(3, previous?.Version ?? 0);
             var raw = await Call(551, "getchatroommemberdetail", request.Build(), token).ConfigureAwait(false);
-            return new RoomRoster(id, raw, previous);
+            var room = new RoomRoster(id, raw, previous);
+            token.ThrowIfCancellationRequested();
+            if (previous == null) Mail.CacheRoom(room);
+            return room;
         }
     }
 }

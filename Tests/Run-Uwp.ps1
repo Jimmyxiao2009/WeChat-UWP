@@ -15,6 +15,7 @@ foreach ($file in 'Assets','Core','Protocol','Properties','App.xaml','App.xaml.c
     Copy-Item -LiteralPath (Join-Path $root "WeChat\$file") -Destination $project -Recurse
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Program.cs') -Destination $project
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'UiChecks.cs') -Destination $project
 $manifest = Join-Path $project 'Package.appxmanifest'
 $xml = (Get-Content -LiteralPath $manifest -Raw -Encoding UTF8).Replace('Name="WeChat.Dev"', ('Name="' + $identity + '"'))
 $xml = $xml.Replace('e2fa74d6-d762-4b06-a90f-c6638cf995a9', [guid]::NewGuid().ToString())
@@ -22,7 +23,7 @@ $xml = $xml.Replace('DisplayName="WeChat"', 'DisplayName="WeChat Local Tests"')
 Set-Content -LiteralPath $manifest -Value $xml -Encoding UTF8
 $csproj = Join-Path $project 'WeChat.csproj'
 $xml = (Get-Content -LiteralPath $csproj -Raw -Encoding UTF8).Replace('<Compile Include="Core\Proto.cs" />',
-    '<Compile Include="Core\Proto.cs" /><Compile Include="Program.cs" />')
+    '<Compile Include="Core\Proto.cs" /><Compile Include="Program.cs" /><Compile Include="UiChecks.cs" />')
 Set-Content -LiteralPath $csproj -Value $xml -Encoding UTF8
 # Launch the original App and page, then run the shared suite off the UI thread.
 $code = Join-Path $project 'MainPage.xaml.cs'
@@ -32,7 +33,10 @@ InitializeComponent();
             Loaded += async (sender, args) =>
             {
                 string result;
-                try { result = await System.Threading.Tasks.Task.Run(() => global::Program.Run()); }
+                try {
+                    result = await System.Threading.Tasks.Task.Run(() => global::Program.Run());
+                    await CheckRoomUI();
+                }
                 catch (System.Exception e) { result = "FAIL: " + e.ToString(); }
                 var file = await Windows.Storage.ApplicationData.Current.LocalFolder.CreateFileAsync(
                     "result.txt", Windows.Storage.CreationCollisionOption.ReplaceExisting);
@@ -69,6 +73,11 @@ try {
         }
     } while ([DateTime]::UtcNow -lt $until)
     if (!$result) { throw "No UWP result from $identity" }
+    foreach ($name in 'inbox','room') {
+        $sample = Join-Path (Split-Path -Parent $report) "$name.png"
+        if (Test-Path -LiteralPath $sample) { Copy-Item -LiteralPath $sample -Destination "$work\$name.png" }
+    }
+    Write-Output "Synthetic previews: $work"
     $result | Set-Content -LiteralPath (Join-Path $PSScriptRoot "obj\Uwp-$Configuration.txt") -Encoding UTF8
     if ($result -notmatch '^PASS: \d+ checks$') { throw $result }
     Write-Output "UWP x86 $Configuration $result"
