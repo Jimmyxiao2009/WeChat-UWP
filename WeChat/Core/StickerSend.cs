@@ -23,11 +23,11 @@ namespace WeChat.Core
         // One empty probe and only the requested continuations. A failure can
         // mean the send already committed, so don't retry an ambiguous request.
         internal async Task<ChatMessage> SendStickerAsync(string peer, byte[] bytes, byte[] poster, CancellationToken ct,
-            IProgress<int> progress = null)
+            IProgress<int> progress = null, bool verifiedOnline = false)
         {
             ct.ThrowIfCancellationRequested();
             Identity(peer, 256);
-            int format = StickerFormat(bytes);
+            int format = verifiedOnline && StickerArchive.IsWxgf(bytes) ? 2 : StickerFormat(bytes);
             Require(poster?.Length > 0 && poster.Length <= 512 * 1024, "表情缩略图无效");
             string id = CdnChannel.Digest(bytes), tag = TaskId();
             int offset = 0;

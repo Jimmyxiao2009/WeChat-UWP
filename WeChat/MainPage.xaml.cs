@@ -48,6 +48,7 @@ namespace WeChat
             this.cdn = cdn;
             InitializeComponent();
             InitFeatures();
+            TrackWindow();
             SystemNavigationManager.GetForCurrentView().BackRequested += (s, e) => { e.Handled = GoBack(); };
             timer.Tick += (s, e) => Refresh();
         }
@@ -191,14 +192,14 @@ namespace WeChat
         {
             base.OnNavigatedTo(e);
             if ((e.Parameter as string) != "check-network" && SessionVault.Exists) Begin(true);
-            else Forget.Visibility = Show(HistoryVault.Exists || SessionVault.Exists);
+            else Forget.Visibility = Show(HistoryVault.Exists || HistoryVault.HasStickers || BackgroundStore.Exists || SessionVault.Exists);
         }
 
         private async void Forget_Click(object sender, RoutedEventArgs args)
         {
             try
             {
-                await ClearDevice();
+                using (await BackgroundStore.Enter(CancellationToken.None)) await ClearDevice();
                 Forget.Visibility = Visibility.Collapsed;
                 Hint.Text = "本机登录状态和聊天记录已清除。";
             }
@@ -221,6 +222,7 @@ namespace WeChat
             string result = "已取消登录";
             try
             {
+                foregroundLease = await BackgroundStore.Enter(ct);
                 using (var session = new Session())
                 {
                     current = session;
@@ -231,6 +233,7 @@ namespace WeChat
                     }
                     else
                     {
+                        await StopBackground();
                         if (SessionVault.Exists) await SessionVault.Clear();
                         using (var login = await Task.Run(() => QrLogin.StartAsync(session, Session.Name, ct)))
                         {
@@ -263,15 +266,27 @@ namespace WeChat
                             {
                                 var cached = await Task.Run(() => HistoryVault.Load(session.Account));
                                 if (cached != null) client = new AccountClient(session, cached);
-                                else if (HistoryVault.Exists) await HistoryVault.Clear();
+                                else if (HistoryVault.Exists || HistoryVault.HasStickers || BackgroundStore.Exists) await HistoryVault.Clear();
                                 await session.Remember();
                             }
                             else await HistoryVault.Clear();
                         }
                     }
-                    if (SessionVault.Exists && !session.SaveFailed) archive = new HistoryVault(client.Mail);
+                    if (SessionVault.Exists && !session.SaveFailed)
+                    {
+                        archive = new HistoryVault(client.Mail);
+                        stickerIndex = await Task.Run(() => archive.LoadStickers());
+                        ct.ThrowIfCancellationRequested();
+                    }
+                    if (BackgroundSync.Enabled && archive != null)
+                    {
+                        try { BackgroundSync.Register(); }
+                        catch (Exception) { TraceLog.Write("background registration unavailable"); }
+                    }
                     View(Inbox);
-                    Render();
+                    if (pendingInbox) OpenInbox();
+                    else Render();
+                    UpdateAlerts(force: true);
                     Refresh();
                     timer.Start();
                     result = "本地会话已断开。";
@@ -289,7 +304,7 @@ namespace WeChat
                 result = restore && client == null ? "自动登录失败，请重新扫码。" + Error(e) : Error(e);
                 if (restore && e is ServiceException)
                 {
-                    try { await SessionVault.Clear(); }
+                    try { await StopBackground(); await SessionVault.Clear(); }
                     catch (Exception) { result += " 请手动清除本机登录状态。"; }
                 }
             }
@@ -298,6 +313,10 @@ namespace WeChat
                 timer.Stop();
                 archive?.Close();
                 archive = null;
+                foregroundLease?.Dispose();
+                foregroundLease = null;
+                pendingInbox = false;
+                lastTileChats = lastTileCount = -1;
                 ResetFeatures();
                 syncSuccesses = syncCommands = syncDeferred = syncInvalid = 0;
                 ChatCheck.Text = ContactInfo.Text = "";
@@ -346,7 +365,7 @@ namespace WeChat
                 Hint.Text = result;
                 LoginButton.Content = "重新获取二维码";
                 RememberMe.Visibility = Visibility.Visible;
-                Forget.Visibility = Show(SessionVault.Exists || HistoryVault.Exists);
+                Forget.Visibility = Show(SessionVault.Exists || HistoryVault.Exists || HistoryVault.HasStickers || BackgroundStore.Exists);
                 View(LoginView);
             }
         }
@@ -355,8 +374,10 @@ namespace WeChat
 
         private async void Refresh()
         {
-            if (syncing || client == null || lifetime.IsCancellationRequested) return;
-            var ct = lifetime.Token;
+            if (syncing || suspended || client == null || lifetime.IsCancellationRequested) return;
+            refreshSource = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+            var ct = refreshSource.Token;
+            var arrivals = new List<ChatMessage>();
             syncing = true;
             SyncThread.IsEnabled = false;
             bool succeeded = false;
@@ -368,17 +389,23 @@ namespace WeChat
                 do
                 {
                     var page = await Task.Run(() => client.SyncAsync(token: ct));
+                    ct.ThrowIfCancellationRequested();
+                    if (page.Code != 0) arrivals.Clear();
+                    arrivals.AddRange(page.Arrivals);
                     TraceLog.Page(page);
                     CountPage(page);
                     more = page.More;
                     if (page.Commands.Count > 0) Render();
                 } while (more && ++pages < 8 && !ct.IsCancellationRequested);
                 Status.Text = more ? "正在分批同步" : "上次同步 " + DateTime.Now.ToString("HH:mm:ss");
+                UpdateAlerts(arrivals);
                 await SaveLocal();
                 if (archive?.SaveFailed == true) Status.Text += " · 记录保存失败";
                 if (current?.SaveFailed == true) Status.Text += " · 保存登录状态失败";
                 succeeded = true;
                 if (!more && !ct.IsCancellationRequested) SyncPeople(false);
+                if (!more && !ct.IsCancellationRequested && !suspended && !settingBusy && !sending)
+                    StartStickerSync();
                 if (!more && !ct.IsCancellationRequested && loading.Count == 0)
                 {
                     if (peer != null) LoadProfile(peer);
@@ -392,6 +419,7 @@ namespace WeChat
                     }
                 }
             }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
             catch (Exception ex)
             {
                 if (ex is ServiceException) timer.Stop();
@@ -399,12 +427,14 @@ namespace WeChat
                 {
                     retrySeconds = Math.Min(120, retrySeconds * 2);
                     timer.Interval = TimeSpan.FromSeconds(retrySeconds);
-                    if (!ct.IsCancellationRequested) timer.Start();
+                    if (!ct.IsCancellationRequested && !suspended) timer.Start();
                 }
                 Status.Text = Error(ex) + (timer.IsEnabled ? " · " + retrySeconds + " 秒后重试" : " · 点同步重试");
             }
             finally
             {
+                refreshSource.Dispose();
+                refreshSource = null;
                 syncing = false;
                 SyncThread.IsEnabled = true;
                 UpdateStatus();
@@ -641,7 +671,11 @@ namespace WeChat
             SchedulePreviews();
             scroll.ViewChanged += (s, e) =>
             {
-                if (!inHistory && AtBottom()) Jump.Visibility = Visibility.Collapsed;
+                if (!inHistory && AtBottom())
+                {
+                    Jump.Visibility = Visibility.Collapsed;
+                    if (!e.IsIntermediate) MarkVisibleRead();
+                }
                 SchedulePreviews();
             };
         }
@@ -761,7 +795,7 @@ namespace WeChat
             // Names may arrive after the messages. Update existing labels in place
             // so fetching a roster doesn't reset selection or scroll position.
             foreach (var update in refreshLabels.Values) update();
-            if (shown != null && history.SequenceEqual(shown)) return;
+            if (shown != null && history.SequenceEqual(shown)) { MarkVisibleRead(); return; }
             bool follow = shown == null || shown.Count == 0 || AtBottom() || (history.Count > 0 && history[0].Outgoing &&
                 history[0] != shown.FirstOrDefault());
             var ordered = history.AsEnumerable().Reverse().ToArray();
@@ -792,11 +826,20 @@ namespace WeChat
                 }
             if (history.Count > 0 && !inHistory)
             {
-                client.Mail.MarkRead(peer, history[0].CreatedAt);
-                if (follow) ToBottom();
+                if (follow)
+                {
+                    if (ActiveChat)
+                    {
+                        long revision = client.Mail.Revision;
+                        client.Mail.MarkRead(peer, history[0].CreatedAt);
+                        if (!syncing && revision != client.Mail.Revision) SaveReadPosition();
+                    }
+                    ToBottom();
+                }
                 else if (history[0] != shown[0]) Jump.Visibility = Visibility.Visible;
             }
             shown = history;
+            UpdateAlerts();
             SchedulePreviews();
         }
 

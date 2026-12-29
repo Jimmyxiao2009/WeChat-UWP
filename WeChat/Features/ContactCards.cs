@@ -49,7 +49,7 @@ namespace WeChat
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition());
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var search = new TextBox { PlaceholderText = "搜索好友昵称、备注或微信号", Margin = new Thickness(12) };
+            var search = new TextBox { Style = (Style)Resources["CenteredField"], PlaceholderText = "搜索好友昵称、备注或微信号", Margin = new Thickness(12) };
             var contacts = new ListView { SelectionMode = ListViewSelectionMode.None, IsItemClickEnabled = true,
                 ItemTemplate = (DataTemplate)Resources["Thread"], ItemContainerStyle = (Style)Resources["ThreadItem"] };
             var hint = LabelText("", 13, true);

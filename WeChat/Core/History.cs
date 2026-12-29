@@ -148,6 +148,7 @@ namespace WeChat.Core
             lock (gate)
             {
                 var p = new Writer().UInt(1, 1).Text(2, Account, 512).Bytes(3, cursor);
+                if (importingHistory) p.UInt(12, 1);
                 int available = 13 * 1024 * 1024, cached = 0, inline = 0;
                 var active = new HashSet<string>();
                 foreach (var m in chats.Values.SelectMany(x => x.Ordered()).OrderByDescending(x => x.CreatedAt)
@@ -225,7 +226,8 @@ namespace WeChat.Core
         {
             var p = new Proto(bytes);
             Require(p.UInt(1) == 1 && p.Text(2) == account, "本机聊天记录与当前账号不符");
-            var box = new Mailbox(account) { cursor = p.Bytes(3), HistoryLimited = p.Optional(7) == 1 };
+            var box = new Mailbox(account) { cursor = p.Bytes(3), HistoryLimited = p.Optional(7) == 1,
+                importingHistory = p.Optional(12) == 1 };
             if (box.cursor.Length != 0) SyncPage.Merge(Empty, box.cursor, false);
             box.contactCursor = p.Optional(10) == 2 ? p.MaybeBytes(9) ?? Empty : Empty;
             SyncPage.CheckContactCursor(box.contactCursor);

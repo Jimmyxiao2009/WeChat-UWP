@@ -66,13 +66,17 @@ namespace WeChat
             return menu;
         }
 
-        private void Emoji()
+        private void Emoticons_Click(object sender, RoutedEventArgs args)
+        {
+            if (!Modal && !sending && peer != null) Emoji();
+        }
+
+        private GridView CharacterGrid(int pos, int len)
         {
             var panel = new GridView { IsItemClickEnabled = true, SelectionMode = ListViewSelectionMode.None,
                 Padding = new Thickness(10), Background = Brush(255, 255, 255) };
             foreach (var symbol in "😀 😃 😄 😁 😆 😅 😂 😊 😍 😘 😋 😜 😎 😏 😳 😌 😔 😢 😭 😱 😓 😡 😴 😷 🙏 👋 👍 👎 👏 💪 👌 ✌ 🎉 🎁 🎂 💐 🌹 🌻 ☕ 🍉 🍔 🌞 🌙 ⭐ ❤ 💕 💔 ✨ 💬 🚲 🚀 🐱 🐶 🐼".Split(' '))
                 panel.Items.Add(new TextBlock { Text = symbol, FontSize = 27, Margin = new Thickness(9) });
-            int pos = Draft.SelectionStart, len = Draft.SelectionLength;
             panel.ItemClick += (s, args) =>
             {
                 var emoji = ((TextBlock)args.ClickedItem).Text;
@@ -82,7 +86,7 @@ namespace WeChat
                 Draft.SelectionStart = pos + emoji.Length;
                 Draft.Focus(FocusState.Programmatic);
             };
-            ShowDetail("表情", panel, null, "本地表情", PickSticker);
+            return panel;
         }
 
         private void Draft_KeyDown(object sender, KeyRoutedEventArgs e)
@@ -97,7 +101,7 @@ namespace WeChat
         private void SetSending(bool active)
         {
             sending = active;
-            Draft.IsEnabled = Send.IsEnabled = MoreTools.IsEnabled = Microphone.IsEnabled = !active && !Modal;
+            Draft.IsEnabled = Send.IsEnabled = MoreTools.IsEnabled = Emoticons.IsEnabled = Microphone.IsEnabled = !active && !Modal;
             Action.IsEnabled = DetailAction.IsEnabled = !active;
         }
 
@@ -206,6 +210,8 @@ namespace WeChat
             if (sending || Modal || !client.Mail.Available(message)) return;
             var menu = new MenuFlyout();
             if (message.Card != null) MenuItem(menu, "打开", () => OpenCard(message));
+            if (message.IsSticker && MediaRef.Hex32(message.Card?.Primary?.Md5))
+                MenuItem(menu, "添加到表情", () => SaveReceivedSticker(message));
             MenuItem(menu, "复制", () => CopyText(message.Type == 1 ? message.Body : message.Card?.Link?.AbsoluteUri ??
                 message.Card?.Transcript ?? message.Preview));
             if (AccountClient.CanQuote(message))
@@ -257,7 +263,7 @@ namespace WeChat
             var grid = new Grid { Background = Brush(255,255,255) };
             grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             grid.RowDefinitions.Add(new RowDefinition());
-            var field = new TextBox { PlaceholderText = "按名称选择会话或联系人", Margin = new Thickness(12) };
+            var field = new TextBox { Style = (Style)Resources["CenteredField"], PlaceholderText = "按名称选择会话或联系人", Margin = new Thickness(12) };
             var list = new ListView { SelectionMode = ListViewSelectionMode.None, IsItemClickEnabled = true,
                 ItemTemplate = (DataTemplate)Resources["Thread"], ItemContainerStyle = (Style)Resources["ThreadItem"] };
             grid.Children.Add(field);

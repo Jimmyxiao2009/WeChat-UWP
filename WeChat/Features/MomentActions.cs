@@ -27,6 +27,11 @@ namespace WeChat
             var caption = LabelText(ChatRow.When(post.Time, true), 13, true);
             caption.VerticalAlignment = VerticalAlignment.Center;
             line.Children.Add(caption);
+            if (entry.Unavailable || !client.CanInteract(post))
+            {
+                if (entry.Unavailable) caption.Text = "详情暂不可用，请刷新";
+                return line;
+            }
             var action = post.Liked ? MomentAction.Unlike : MomentAction.Like;
             var like = CommandButton((post.Liked ? "已赞" : "赞") + (post.Likes > 0 ? " " + post.Likes : ""),
                 () => EditPost(entry, action, null, ct));
@@ -50,10 +55,11 @@ namespace WeChat
         private MenuFlyout CommentMenu(PostEntry entry, MomentReply target, CancellationToken ct)
         {
             var menu = new MenuFlyout();
-            if (target.Identified && target.Time != 0 && !string.IsNullOrWhiteSpace(target.Author))
+            bool canInteract = !entry.Unavailable && client.CanInteract(entry.Post);
+            if (canInteract && target.Identified && target.Time != 0 && !string.IsNullOrWhiteSpace(target.Author))
                 MenuItem(menu, "回复", () => EditPost(entry, MomentAction.Reply, target, ct));
             MenuItem(menu, "复制评论", () => { if (!ct.IsCancellationRequested) CopyText(target.Text, entry.View.Hint); });
-            if (target.Author == client.Mail.Account && target.Id != 0)
+            if (canInteract && target.Author == client.Mail.Account && target.Id != 0)
                 MenuItem(menu, "删除我的评论", () => EditPost(entry, MomentAction.RemoveComment, target, ct));
             return menu;
         }
@@ -65,15 +71,16 @@ namespace WeChat
             catch (System.Text.EncoderFallbackException) { return false; }
         }
 
-        private async Task OfferCommentCopy(PostList view, string text)
+        private async Task OfferCommentCopy(PostList view, string text, bool unavailable = false)
         {
             if (view.Token.IsCancellationRequested || string.IsNullOrWhiteSpace(text)) return;
             var preview = LabelText(text);
             preview.IsTextSelectionEnabled = true;
             var content = new StackPanel();
-            content.Children.Add(LabelText("请刷新核对发送结果，避免重复评论。", 14, true));
+            content.Children.Add(LabelText(unavailable ? "详情暂不可用，可先复制文字。" :
+                "请刷新核对发送结果，避免重复评论。", 14, true));
             content.Children.Add(new ScrollViewer { Content = preview, MaxHeight = 140 });
-            var dialog = new ContentDialog { Title = "评论结果未确认", Content = content,
+            var dialog = new ContentDialog { Title = unavailable ? "评论未发送" : "评论结果未确认", Content = content,
                 PrimaryButtonText = "复制文字", SecondaryButtonText = "关闭" };
             try
             {
@@ -118,14 +125,15 @@ namespace WeChat
             return dialog;
         }
 
-        private static void ReplacePost(PostList view, Moment value)
+        private static void ReplacePost(PostList view, Moment value, bool unavailable = false)
         {
             if (view == null || view.Token.IsCancellationRequested || value == null) return;
             for (int i = 0; i < view.List.Items.Count; i++)
             {
                 var entry = view.List.Items[i] as PostEntry;
                 if (entry?.Post.Id != value.Id || entry.Post.Author != value.Author || entry.Post.Reader != value.Reader) continue;
-                view.List.Items[i] = new PostEntry { Post = value, View = view };
+                view.List.Items[i] = new PostEntry { Post = unavailable ? entry.Post : value, View = view,
+                    Unavailable = unavailable };
                 return;
             }
         }
@@ -135,7 +143,7 @@ namespace WeChat
             var view = entry.View;
             var ct = view.Token;
             if (changingPost || view.Loading || ct.IsCancellationRequested || visible.IsCancellationRequested ||
-                !view.List.Items.Contains(entry)) return;
+                !view.List.Items.Contains(entry) || entry.Unavailable || !client.CanInteract(entry.Post)) return;
             changingPost = true;
             featureBusy++;
             var field = action == MomentAction.Reply || action == MomentAction.Comment ? CommentInput() : null;
@@ -159,6 +167,15 @@ namespace WeChat
                 if (!result.Verified) await OfferCommentCopy(view, text);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+            catch (MomentUnavailableException)
+            {
+                if (ct.IsCancellationRequested) return;
+                ReplacePost(view, entry.Post, true);
+                if (view != feed) ReplacePost(feed, entry.Post, true);
+                view.Hint.Text = "详情暂不可用，未提交操作。请刷新后查看。";
+                view.Hint.Visibility = Visibility.Visible;
+                if (field != null) await OfferCommentCopy(view, text, true);
+            }
             catch (Exception ex)
             {
                 if (ct.IsCancellationRequested) return;

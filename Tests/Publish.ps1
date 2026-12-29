@@ -1,4 +1,4 @@
-# Publish exactly the two packaged architectures and their SHA-256 file.
+# Publish both complete install kits, both signed update packages and checksums.
 param(
     [Parameter(Mandatory=$true)][ValidatePattern('^v[0-9]+\.[0-9]+\.[0-9]+(-preview\.[0-9]+)?$')][string]$Tag,
     [Parameter(Mandatory=$true)][string]$Title
@@ -15,16 +15,18 @@ try {
     $remote = gh api "repos/$repo/commits/main" --jq .sha
     if ($LASTEXITCODE -ne 0 -or $remote -ne $head) { throw 'Push the release commit to main first' }
     $version = ([xml](Get-Content 'WeChat\Package.appxmanifest' -Raw)).Package.Identity.Version
-    $files = @("WeChat-UWP-$version-ARM.zip", "WeChat-UWP-$version-x86.zip", 'SHA256SUMS.txt')
+    $files = @("WeChat-for-UWP-$version-ARM.zip", "WeChat-for-UWP-$version-x86.zip",
+        "WeChat-for-UWP-$version-ARM.appx", "WeChat-for-UWP-$version-x86.appx", 'SHA256SUMS.txt')
     $hashes = @{}
     $paths = foreach ($name in $files) {
         $path = Join-Path "$root\dist" $name
+        if ($name -match '-(ARM|x86)\.appx$') { $path = Join-Path "$root\dist\$($Matches[1])" $name }
         $hashes[$name] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
         $path
     }
-    $lines = @(Get-Content -LiteralPath $paths[2])
-    if ($lines.Count -ne 2) { throw 'Unexpected checksum file' }
-    foreach ($name in $files[0..1]) {
+    $lines = @(Get-Content -LiteralPath $paths[-1])
+    if ($lines.Count -ne 4) { throw 'Unexpected checksum file' }
+    foreach ($name in $files[0..3]) {
         if (($hashes[$name] + '  ' + $name) -notin $lines) { throw "Checksum mismatch for $name" }
     }
     $flags = @('--draft')
@@ -32,7 +34,7 @@ try {
     gh release create $Tag --repo $repo --target $head --title $Title --notes-file RELEASE.md @flags @paths
     if ($LASTEXITCODE -ne 0) { throw 'Release draft creation failed' }
     $draft = gh release view $Tag --repo $repo --json assets,isDraft,targetCommitish | ConvertFrom-Json
-    if (!$draft.isDraft -or $draft.targetCommitish -ne $head -or $draft.assets.Count -ne 3) {
+    if (!$draft.isDraft -or $draft.targetCommitish -ne $head -or $draft.assets.Count -ne $files.Count) {
         throw 'Unexpected draft or assets'
     }
     foreach ($name in $files) {

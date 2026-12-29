@@ -26,6 +26,10 @@ namespace WeChat
 
         private void InitFeatures()
         {
+            var version = Windows.ApplicationModel.Package.Current.Id.Version;
+            string product = "WeChat for UWP   " + version.Major + "." + version.Minor + "." + version.Build + "." + version.Revision;
+            AboutVersion.Text = product;
+            LoginVersion.Text = product + "\n非官方测试版，仅限本人设备使用。退出本机将清除保存的记录。";
             object flag;
             pinsClosed = Preferences.TryGetValue("pinsClosed", out flag) && true.Equals(flag);
             EnterSends.IsChecked = Preferences.TryGetValue("sendEnter", out flag) && true.Equals(flag);
@@ -38,6 +42,7 @@ namespace WeChat
             ClearComposition();
             StopPlayback();
             recentPreviews.Clear();
+            ResetStickers();
             foldedOpen = false;
             skipMessages = 0;
             highlight = anchor = null;
@@ -62,7 +67,7 @@ namespace WeChat
             Detail.Visibility = Visibility.Visible;
             // Keep the underlying page in place but remove its keyboard/touch targets.
             HeaderBar.IsHitTestVisible = Inbox.IsHitTestVisible = Timeline.IsHitTestVisible = Chat.IsHitTestVisible = false;
-            Draft.IsEnabled = Send.IsEnabled = MoreTools.IsEnabled = Microphone.IsEnabled = false;
+            Draft.IsEnabled = Send.IsEnabled = MoreTools.IsEnabled = Emoticons.IsEnabled = Microphone.IsEnabled = false;
             return detailSource.Token;
         }
 
@@ -80,8 +85,12 @@ namespace WeChat
             Detail.Visibility = Visibility.Collapsed;
             DetailTitle.Text = "";
             HeaderBar.IsHitTestVisible = Inbox.IsHitTestVisible = Timeline.IsHitTestVisible = Chat.IsHitTestVisible = true;
-            Draft.IsEnabled = Send.IsEnabled = MoreTools.IsEnabled = Microphone.IsEnabled = !sending;
-            if (goBack) navigation?.Invoke();
+            Draft.IsEnabled = Send.IsEnabled = MoreTools.IsEnabled = Emoticons.IsEnabled = Microphone.IsEnabled = !sending;
+            if (goBack)
+            {
+                navigation?.Invoke();
+                MarkVisibleRead();
+            }
         }
 
         private void CheckOpenMessage()

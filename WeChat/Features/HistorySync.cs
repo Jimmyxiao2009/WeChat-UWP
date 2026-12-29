@@ -15,7 +15,8 @@ namespace WeChat
         private HistoryVault archive;
         private int retrySeconds = 6, featureBusy;
         private bool suspended, replaying;
-        private CancellationTokenSource replay;
+        private int suspendVersion;
+        private CancellationTokenSource replay, refreshSource;
         private bool updatingContacts;
         private DateTime refreshContactsAt;
         private int peopleReceived, peopleErrors;
@@ -88,33 +89,111 @@ namespace WeChat
         private Task SaveLocal()
         {
             var store = archive;
-            return store == null ? Task.CompletedTask : Task.Run(() => store.Save());
+            UpdateAlerts();
+            if (store == null || suspended) return Task.CompletedTask;
+            bool prepare = foregroundLease != null;
+            return Task.Run(() => store.Save(prepare));
+        }
+
+        private static async Task StopBackground()
+        {
+            ShellAlerts.Clear();
+            try { BackgroundSync.Disable(); }
+            catch (Exception) { TraceLog.Write("background task removal failed"); }
+            await HistoryVault.ClearCheckpoint();
         }
 
         private async Task ClearDevice()
         {
             archive?.Close();
-            try { await SessionVault.Clear(); }
+            try
+            {
+                try { await StopBackground(); }
+                finally { await SessionVault.Clear(); }
+            }
             finally { await HistoryVault.Clear(); }
         }
 
         internal async Task BeforeSuspend()
         {
+            suspendVersion++;
             suspended = true;
+            refreshSource?.Cancel();
             ClosePostViewer();
             foreach (var slot in previews.ToArray()) ReleasePreview(slot);
             timer.Stop();
             if (voiceMode && !sending) CloseDetail();
             await CancelRecording();
             StopPlayback();
-            await SaveLocal();
+            await SaveStickerIndex();
+            for (int i = 0; i < 10 && syncing && suspended; i++) await Task.Delay(30);
+            var store = archive;
+            if (store != null && foregroundLease != null && !lifetime.IsCancellationRequested)
+            {
+                await Task.Run(() => store.Save(true));
+                if (suspended && BackgroundSync.Enabled && store == archive && foregroundLease != null &&
+                    !store.SaveFailed && !lifetime.IsCancellationRequested && !sending && !recording &&
+                    !syncing && !settingBusy && !replaying && !updatingContacts && loading.Count == 0 && !fetching)
+                {
+                    foregroundLease.Dispose();
+                    foregroundLease = null;
+                }
+            }
         }
 
-        internal void AfterResume()
+        internal async void AfterResume()
         {
-            suspended = false;
+            var account = client;
+            int version = suspendVersion;
+            if (account == null || lifetime == null || lifetime.IsCancellationRequested)
+            {
+                suspended = false;
+                return;
+            }
+            var token = lifetime.Token;
+            featureBusy++;
+            try
+            {
+                if (foregroundLease == null)
+                {
+                    IsHitTestVisible = false;
+                    Status.Text = "正在接收后台消息…";
+                    UpdateStatus();
+                    while (foregroundLease == null && version == suspendVersion)
+                    {
+                        token.ThrowIfCancellationRequested();
+                        foregroundLease = BackgroundStore.TryEnter();
+                        if (foregroundLease == null) await Task.Delay(100, token);
+                    }
+                    if (version != suspendVersion) return;
+                    var store = archive;
+                    if (await Task.Run(() => BackgroundStore.Merge(account.Mail), token))
+                        await Task.Run(() => store.Save(true), token);
+                }
+            }
+            catch (OperationCanceledException) { }
+            catch (Exception)
+            {
+                Status.Text = "后台消息将在下次同步时补齐。";
+                if (foregroundLease == null)
+                {
+                    try { BackgroundSync.Disable(); }
+                    catch (Exception) { TraceLog.Write("background task removal failed"); }
+                }
+            }
+            finally
+            {
+                featureBusy--;
+                IsHitTestVisible = true;
+                if (version == suspendVersion) suspended = false;
+            }
+            if (version != suspendVersion || token.IsCancellationRequested) return;
             SchedulePreviews();
-            if (client == null || lifetime == null || lifetime.IsCancellationRequested) return;
+            nextStickerSync = DateTime.MinValue;
+            Render();
+            MarkVisibleRead();
+            UpdateAlerts(force: true);
+            updateBackgroundStatus?.Invoke();
             timer.Start();
             Refresh();
         }

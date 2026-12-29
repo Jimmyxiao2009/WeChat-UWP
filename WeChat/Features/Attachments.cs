@@ -87,17 +87,19 @@ namespace WeChat
             finally { picking = false; featureBusy--; }
         }
 
-        private async Task ConfirmAttachment(string name, byte[] payload, PhotoUpload photo, byte[] stickerPoster = null)
+        private async Task ConfirmAttachment(string name, byte[] payload, PhotoUpload photo, byte[] stickerPoster = null,
+            Action back = null, bool librarySticker = false)
         {
             var destination = peer;
             bool sticker = stickerPoster != null;
             var origin = detailSource;
-            var stickerImage = sticker ? await PhotoTools.Preview(payload, 360) : null;
+            bool wxgf = librarySticker && StickerArchive.IsWxgf(payload);
+            var stickerImage = sticker ? await PhotoTools.Preview(wxgf ? stickerPoster : payload, 360) : null;
             if (lifetime.IsCancellationRequested || peer != destination || sending ||
                 sticker && (!Modal || detailSource != origin)) return;
             var panel = new StackPanel { Margin = new Thickness(16, 12, 16, 24), MaxWidth = 560 };
             var token = ShowDetail(sticker ? "发送表情" : photo == null ? "发送文件" : "发送图片",
-                new ScrollViewer { Content = panel });
+                new ScrollViewer { Content = panel }, back);
             SendStatus.Text = "";
             panel.Children.Add(LabelText("发给    " + Display(destination), 19));
             var original = new CheckBox { Content = "发送原图  " + MessageCard.FileSize(payload.Length) };
@@ -108,7 +110,9 @@ namespace WeChat
                 panel.Children.Add(animated);
                 GifPlayback.Start(animated, payload, 320, token);
                 panel.Children.Add(LabelText(name + "  ·  " + MessageCard.FileSize(payload.Length), 15));
-                panel.Children.Add(LabelText("将按原文件发送表情，保留 GIF 动画和文件中的附加信息。", 13, true));
+                panel.Children.Add(LabelText(wxgf ? "设备仅显示静态预览，发送时使用原始 WXGF 表情。" :
+                    librarySticker ? "确认后将作为表情发送。" :
+                    "将按原文件发送表情，保留 GIF 动画和文件中的附加信息。", 13, true));
             }
             else if (photo != null)
             {
@@ -151,16 +155,23 @@ namespace WeChat
             var submit = CommandButton("发送", () => { }, true);
             var cancel = CommandButton("取消", () => { });
             panel.Children.Add(submit);
+            Button addLocal = null;
+            if (sticker && !librarySticker)
+            {
+                addLocal = CommandButton("添加到我的表情", () => AddLocalSticker(payload, info, token));
+                panel.Children.Add(addLocal);
+            }
             panel.Children.Add(cancel);
             CancellationTokenSource transfer = null;
             cancel.Click += (s, e) =>
             {
-                if (transfer == null) CloseDetail();
+                if (transfer == null) CloseDetail(true);
                 else transfer.Cancel();
             };
             submit.Click += async (s, e) =>
             {
-                if (token.IsCancellationRequested || sending || peer != destination || transfer != null) return;
+                if (token.IsCancellationRequested || sending || settingBusy || peer != destination || transfer != null) return;
+                if (addLocal != null) addLocal.IsEnabled = false;
                 SetSending(true);
                 submit.IsEnabled = original.IsEnabled = false;
                 cancel.Content = "停止上传";
@@ -178,8 +189,8 @@ namespace WeChat
                 {
                     if (sticker)
                     {
-                        var sent = await Task.Run(() => client.SendStickerAsync(destination, payload, stickerPoster, ct, progress), ct);
-                        if (sent.InlineData != payload) CachePreview(sent, payload, true);
+                        var sent = await Task.Run(() => client.SendStickerAsync(destination, payload, stickerPoster, ct, progress, librarySticker), ct);
+                        if (!wxgf && sent.InlineData != payload) CachePreview(sent, payload, true);
                     }
                     else if (photo == null)
                         await Task.Run(() => client.SendFileAsync(destination, name, payload, cdn, ct, progress), ct);

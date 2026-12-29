@@ -9,6 +9,11 @@ namespace WeChat.Core
 {
     internal enum MomentAction { Like, Unlike, Comment, Reply, RemoveComment }
 
+    internal sealed class MomentUnavailableException : Exception
+    {
+        internal MomentUnavailableException() : base("这条动态的详情暂不可用") { }
+    }
+
     internal sealed class MomentResult
     {
         internal Moment Post;
@@ -20,22 +25,32 @@ namespace WeChat.Core
         private static long momentSequence;
         private readonly SemaphoreSlim momentWrite = new SemaphoreSlim(1, 1);
 
-        private void CheckPost(Moment post)
+        // The timeline can contain entries that are not ordinary personal posts.
+        // A readable entry is not necessarily a valid target for a reaction.
+        internal bool CanInteract(Moment post)
         {
-            Require(post != null && post.Reader == Mail.Account && post.Id != 0 && post.Time != 0 &&
-                !Identity(post.Author, 256).Any(char.IsWhiteSpace) && !post.Author.Contains("@") &&
-                post.Author != "filehelper" && !Mail.Account.Contains("@"), "动态与账号不匹配");
+            return post != null && post.Reader == Mail.Account && post.Id != 0 && post.Time != 0 &&
+                Utf8.GetByteCount(post.Author) <= 256 && !post.Author.Any(char.IsWhiteSpace) &&
+                !post.Author.Contains("@") && post.Author != "filehelper" && !Mail.Account.Contains("@") &&
+                (post.Author == Mail.Account ||
+                    PeerClassifier.Classify(post.Author, Mail.FindContact(post.Author)) == PeerKind.Personal);
         }
 
         internal async Task<Moment> PostAsync(Moment previous, CancellationToken ct)
         {
-            CheckPost(previous);
+            Require(CanInteract(previous), "动态与账号不匹配");
             var req = new Writer().Bytes(1, transport.CreateBaseRequest()).UInt(2, previous.Id).UInt(3, 0);
             var p = new Proto(await Call(210, "mmsnsobjectdetail", req.Build(), ct).ConfigureAwait(false));
             p.CheckStatus();
-            var item = p.Child(2);
-            Require(item.UInt(1) == previous.Id && item.Text(2) == previous.Author && item.UInt(4) == previous.Time &&
-                (item.Optional(17) ?? 0) == 0 && (item.Optional(25) ?? 0) == 0, "动态已改变或不可见");
+            var bytes = p.MaybeBytes(2);
+            if (bytes == null || bytes.Length == 0) throw new MomentUnavailableException();
+            var item = new Proto(bytes);
+            var id = item.Optional(1) ?? 0;
+            if (id == 0) throw new MomentUnavailableException();
+            Require(id == previous.Id, "动态编号不匹配");
+            if ((item.Optional(17) ?? 0) != 0 || (item.Optional(25) ?? 0) != 0)
+                throw new MomentUnavailableException();
+            Require(item.Text(2) == previous.Author && item.UInt(4) == previous.Time, "动态已改变或不可见");
             return new Moment(item, Mail.Account);
         }
 
@@ -89,7 +104,7 @@ namespace WeChat.Core
         internal async Task<MomentResult> ReactAsync(Moment post, MomentAction action, string text,
             MomentReply target, CancellationToken ct)
         {
-            CheckPost(post);
+            Require(CanInteract(post), "动态与账号不匹配");
             bool comment = action == MomentAction.Comment || action == MomentAction.Reply;
             bool remove = action == MomentAction.RemoveComment;
             Require(comment || remove || action == MomentAction.Like || action == MomentAction.Unlike, "无效的朋友圈操作");

@@ -22,7 +22,16 @@ namespace WeChat
             Resuming += (sender, args) => ((Window.Current.Content as Frame)?.Content as MainPage)?.AfterResume();
         }
 
-        protected override void OnLaunched(LaunchActivatedEventArgs args)
+        protected override void OnLaunched(LaunchActivatedEventArgs args) => Launch(args.Arguments);
+
+        protected override void OnActivated(IActivatedEventArgs args)
+        {
+            if (args is ToastNotificationActivatedEventArgs toast && toast.Argument == "inbox")
+                Launch("inbox");
+            else base.OnActivated(args);
+        }
+
+        private void Launch(string arguments)
         {
             var frame = Window.Current.Content as Frame;
             if (frame == null)
@@ -33,14 +42,20 @@ namespace WeChat
 
             if (frame.Content == null)
             {
-                frame.Navigate(typeof(MainPage), args.Arguments);
+                frame.Navigate(typeof(MainPage), arguments);
             }
 
+            if (arguments == "inbox" && frame.Content is MainPage inbox) inbox.OpenInbox();
             Window.Current.Activate();
-            if (args.Arguments == "check-network" && frame.Content is MainPage page)
+            if (arguments == "check-network" && frame.Content is MainPage page)
                 page.CheckNetwork();
-            if ((args.Arguments == "check-chat" || args.Arguments == "check-chat-moments") && frame.Content is MainPage chat)
-                chat.CheckChat(true, args.Arguments == "check-chat-moments");
+            var command = arguments ?? "";
+            bool background = command.EndsWith("-background", System.StringComparison.Ordinal);
+            if (background) command = command.Substring(0, command.Length - "-background".Length);
+            if ((command == "check-chat" || command == "check-chat-moments" ||
+                command == "check-chat-stickers" || command == "check-chat-moments-stickers") &&
+                frame.Content is MainPage chat)
+                chat.CheckChat(true, command.Contains("-moments"), command.Contains("-stickers"), background);
         }
     }
 }

@@ -29,6 +29,7 @@ namespace WeChat
         {
             internal PostList View;
             internal Moment Post;
+            internal bool Unavailable;
         }
 
         private void Moments_Click(object sender, RoutedEventArgs e)
@@ -195,7 +196,7 @@ namespace WeChat
             var author = LabelText(name, 17);
             author.Foreground = Brush(8, 112, 75);
             author.Margin = new Thickness(0, 0, 0, 3);
-            if (timeline)
+            if (timeline && client.CanInteract(post))
             {
                 author.Tapped += (s,e) => { if (!ct.IsCancellationRequested) ShowProfile(post.Author); };
                 avatar.Tapped += (s,e) => { if (!ct.IsCancellationRequested) ShowProfile(post.Author); };

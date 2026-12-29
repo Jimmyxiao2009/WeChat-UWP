@@ -60,9 +60,30 @@ namespace WeChat
             if (((TextBlock)panel.Children.First()).Text != "林同学")
                 throw new Exception("sender label not updated");
             await Snapshot(root, "room");
+            await CheckVisibleRead();
+            double empty = Draft.ActualHeight;
+            Draft.Text = "你好，微信";
+            await Snapshot(Composer, "input");
+            if (Draft.ActualHeight != empty || empty < 44) throw new Exception("single line input height");
+            Draft.Text = "第一行\r第二行";
+            await Snapshot(Composer, "multiline");
+            if (Draft.ActualHeight <= empty || Draft.ActualHeight > Draft.MaxHeight)
+                throw new Exception("multiline input height");
+            Draft.Text = new string('字', 256);
+            Draft.SelectionStart = Draft.Text.Length;
+            await Snapshot(Composer, "wrapped");
+            if (Math.Abs(Draft.ActualHeight - Draft.MaxHeight) > 1 || Draft.SelectionStart != Draft.Text.Length)
+                throw new Exception("wrapped input bounds");
+            Draft.Text = "";
             GoBack();
             if (!((ChatRow)Rows.Items[0]).Summary.StartsWith("林同学：")) throw new Exception("room preview");
             await Snapshot(root, "inbox");
+            Search_Click(null, null);
+            await Snapshot(SearchPanel, "filter");
+            Filter.Text = "骑行";
+            await Snapshot(SearchPanel, "filtered");
+            if (Filter.ActualHeight < 44 || Rows.Items.Count == 0) throw new Exception("search field");
+            Search_Click(null, null);
             await MoreChecks(root);
             Sections.SelectedIndex = 1;
             await Task.Delay(450);
@@ -71,6 +92,14 @@ namespace WeChat
             await Task.Delay(450);
             if (SearchToggle.Visibility != Visibility.Collapsed) throw new Exception("profile pivot");
             await Snapshot(root, "me");
+            ShellAlerts.Toasts = true;
+            Notifications_Click(null, null);
+            await Snapshot(root, "notifications");
+            if (!Modal || DetailTitle.Text != "通知与后台同步") throw new Exception("missing notification settings");
+            GoBack();
+            OpenInbox();
+            if (Sections.SelectedIndex != 0 || Category.SelectedIndex != 10 || Modal)
+                throw new Exception("notification activation");
         }
 
         private static async Task<byte[]> TestPicture()
@@ -103,6 +132,77 @@ namespace WeChat
         }
 
 
+        private async Task CheckStickerPanel(Grid root)
+        {
+            Emoji();
+            await WaitDetail();
+            Command("我的表情").Press();
+            await WaitDetail();
+            await Until(() => ChildrenOf<Image>(DetailBody).Count(x => x.Source != null) == 16, "saved previews");
+            await Snapshot(root, "saved");
+            Command("下一页").Press();
+            await WaitDetail();
+            Command("表情 17");
+            Command("上一页").Press();
+            await WaitDetail();
+            Command("管理表情").Press();
+            await WaitDetail();
+            Command("表情 2").Press();
+            Command("移到最前");
+            Command("移动到所选位置");
+            Command("从我的表情移除");
+            await Snapshot(root, "managesticker");
+            GoBack();
+            await WaitDetail();
+            Command("完成管理").Press();
+            await WaitDetail();
+            Command("表情 1").Press();
+            await WaitDetail();
+            if (DetailTitle.Text != "发送表情") throw new Exception("missing saved sticker preview");
+            GoBack();
+            await WaitDetail();
+            Command("合集").Press();
+            await WaitDetail();
+            await Snapshot(root, "packs");
+            var search = ChildrenOf<TextBox>(DetailBody).Single();
+            search.Text = "晴";
+            await Task.Delay(150);
+            if (ChildrenOf<TestButton>(DetailBody).Any(b => b.Tag as string == "星空漫游"))
+                throw new Exception("filter pack name");
+            Command("晴天日记").Press();
+            await WaitDetail();
+            Command("下载整套");
+            Command("移除合集");
+            await Snapshot(root, "packdetail");
+            Command("早上好").Press();
+            await WaitDetail();
+            if (DetailTitle.Text != "发送表情" || global::Program.DemoStickers != 2)
+                throw new Exception("pack confirmation before send");
+            Command("发送").Press();
+            await Until(() => !sending && !Modal, "pack send");
+            if (global::Program.DemoStickers != 3) throw new Exception("send sticker from pack");
+            Emoji();
+            await WaitDetail();
+            Command("商店").Press();
+            await WaitDetail();
+            await Snapshot(root, "packstore");
+            Command("加载更多").Press();
+            await WaitDetail();
+            Command("心情小镇 1");
+            Command("下一页").Press();
+            await WaitDetail();
+            Command("心情小镇 13").Press();
+            await WaitDetail();
+            Command("添加到我的合集");
+            Command("早上好").Press();
+            if (DetailTitle.Text == "发送表情" || global::Program.DemoStickers != 3)
+                throw new Exception("pack membership gate");
+            GoBack();
+            GoBack();
+            await WaitDetail();
+            if (Modal) throw new Exception("close sticker picker");
+        }
+
         private sealed class TestButton : Button
         {
             internal new event RoutedEventHandler Click;
@@ -123,6 +223,11 @@ namespace WeChat
             {
                 token.ThrowIfCancellationRequested();
                 if (request.RequestUri.Host != "sample.qpic.cn") throw new Exception("unexpected media address");
+                if (request.RequestUri.AbsolutePath.StartsWith("/emoji/", StringComparison.Ordinal))
+                    return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                    {
+                        Content = new System.Net.Http.ByteArrayContent(global::Program.DemoStickerFiles[int.Parse(request.RequestUri.Segments.Last())])
+                    });
                 if (request.RequestUri.AbsolutePath == "/retry" && AvatarRequests++ == 0)
                     return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.ServiceUnavailable));
                 return Task.FromResult(new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
@@ -135,10 +240,16 @@ namespace WeChat
 
         // A tiny, original 2-frame GIF. Clear the LZW table before every
         // sample so every index occupies three bits, regardless of the image.
-        private static byte[] TestSticker()
+        private static byte[] TestSticker(int variant = 0)
         {
             var gif = new System.Collections.Generic.List<byte>(Proto.Utf8.GetBytes("GIF89a"));
             gif.AddRange(new byte[] { 32,0,32,0,0x81,0,0, 0,0,0, 255,205,44, 70,44,20, 253,127,80 });
+            if (variant > 0)
+            {
+                gif[16] = (byte)(115 + variant * 41 % 135);
+                gif[17] = (byte)(150 + variant * 29 % 100);
+                gif[18] = (byte)(70 + variant * 97 % 180);
+            }
             gif.AddRange(new byte[]{33,255,11});
             gif.AddRange(Proto.Utf8.GetBytes("NETSCAPE2.0"));
             gif.AddRange(new byte[]{3,1,0,0,0});
@@ -158,9 +269,11 @@ namespace WeChat
                 {
                     int dx = Math.Abs(x-16), dy = y-16;
                     int color = dx*dx+dy*dy <= 205 ? 1 : 0;
-                    if (Math.Abs(dx-5) <= 1 && (frame == 0 ? y >= 10 && y <= 13 : y == 12)) color = 2;
+                    if (variant % 3 == 1 ? Math.Abs(dx-5) < 3 && y == 10 + Math.Abs(dx-5) :
+                        Math.Abs(dx-5) <= 1 && (frame == 0 ? y >= 10 && y <= 13 : y == 12)) color = 2;
                     if (Math.Abs(dx-9) < 3 && Math.Abs(y-17) < 2) color = 3;
-                    if (dx <= 6 && y >= 19 && y <= 23 - dx*dx/10) color = y <= 21 ? 2 : 3;
+                    if (variant % 4 == 2 ? dx <= 5 && y == 22 - dx*dx/10 :
+                        dx <= 6 && y >= 19 && y <= 23 - dx*dx/10) color = y <= 21 ? 2 : 3;
                     write(4);
                     write(color);
                 }
@@ -207,6 +320,7 @@ namespace WeChat
         {
             OfflineMedia.Image = prepared.Thumbnail;
             OfflineMedia.Sticker = TestSticker();
+            global::Program.DemoStickerFiles = Enumerable.Range(0, 17).Select(TestSticker).ToArray();
             var layout = new GifLayout(OfflineMedia.Sticker);
             if (layout.Plays != 0 || layout.Frames.Count != 2) throw new Exception("looping GIF metadata");
             var loop = await Task.Run(() => GifPlayback.Decode(global::Program.PartialGif(), 200, lifetime.Token));
@@ -308,6 +422,11 @@ namespace WeChat
                 throw new Exception("invalid comment accepted");
             if ((string)Command("赞 1").Content != "赞 1" || !Command("评论 2").IsEnabled)
                 throw new Exception("album reaction controls");
+            var unavailable = new PostEntry { View = entry.View, Post = entry.Post, Unavailable = true };
+            if (PostActions(unavailable, lifetime.Token).Children.OfType<Button>().Any() ||
+                !CommentMenu(unavailable, replies[0], lifetime.Token).Items.OfType<MenuFlyoutItem>()
+                    .Select(m => m.Text).SequenceEqual(new[] { "复制评论" }))
+                throw new Exception("unavailable post has active reactions");
             var reactionText = CommentInput();
             var confirmation = PostConfirmation(entry.Post, MomentAction.Comment, null, reactionText);
             if (confirmation.IsPrimaryButtonEnabled || confirmation.PrimaryButtonText != "发送")
@@ -318,6 +437,10 @@ namespace WeChat
             try
             {
                 await Until(() => opened, "comment dialog on screen");
+                // Wait for focus and template initialization to finish. Assigning
+                // Text in the Opened turn can be lost when the dialog gets focus.
+                await Dispatcher.RunAsync(Windows.UI.Core.CoreDispatcherPriority.Low, () => confirmation.UpdateLayout());
+                await Task.Delay(150);
                 reactionText.Text = "想去看看";
                 await Until(() => confirmation.IsPrimaryButtonEnabled, "comment can be confirmed");
                 await Snapshot((FrameworkElement)confirmation.Content, "comment");
@@ -363,6 +486,7 @@ namespace WeChat
                 throw new Exception("native sticker receipt");
             await ForwardSticker("alice", message, lifetime.Token);
             if (global::Program.DemoStickers != 2) throw new Exception("forward native sticker");
+            await CheckStickerPanel(root);
             await CheckBatch(root,picture,prepared);
             await CheckContactCardUi(root);
             var record = client.Mail.RecordMedia(new ChatMessage("me", "alice", 9923,

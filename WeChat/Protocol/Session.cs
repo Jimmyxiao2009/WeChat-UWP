@@ -12,7 +12,7 @@ namespace WeChat.Protocol
     internal sealed partial class Session : ILoginTransport, IAccountTransport, IDisposable
     {
         internal const int Version = -227271398;
-        internal const string Name = "WeChat UWP";
+        internal const string Name = "WeChat for UWP";
         public string DeviceType => "UnifiedPCLinux x86_64";
         public string Account { get; private set; }
         private readonly SemaphoreSlim gate = new SemaphoreSlim(1, 1);

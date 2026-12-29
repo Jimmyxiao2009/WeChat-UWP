@@ -76,7 +76,7 @@ namespace WeChat.Protocol
             finally { Array.Clear(raw, 0, raw.Length); }
         }
 
-        internal async Task<AccountClient> Restore(CancellationToken token)
+        internal async Task LoadState()
         {
             var raw = await SessionVault.Load();
             try
@@ -96,10 +96,16 @@ namespace WeChat.Protocol
                 Validate();
             }
             finally { Array.Clear(raw, 0, raw.Length); }
+        }
 
+        internal async Task<AccountClient> Restore(CancellationToken token)
+        {
+            await LoadState();
+            token.ThrowIfCancellationRequested();
             // No account is shown before a verified reply. Renew only on an
             // explicit session rejection, never after an ambiguous timeout.
             var history = await HistoryVault.Load(Account);
+            if (history != null) await BackgroundStore.Merge(history);
             var account = new AccountClient(this, history);
             try { TraceLogSync(await account.SyncAsync(live: history != null, scene: history == null ? 6u : 7u, token: token)); }
             catch (ServiceException e) when (e.Code == -13 && autoKey.Length >= 24)

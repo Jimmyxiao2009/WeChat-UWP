@@ -134,6 +134,17 @@ namespace WeChat
             }
         }
 
+        internal static async Task<byte[]> StickerStill(byte[] bytes)
+        {
+            using (var stream = await StreamOf(bytes))
+            {
+                var decoder = await BitmapDecoder.CreateAsync(stream);
+                Check(decoder);
+                Require((long)decoder.PixelWidth * decoder.PixelHeight <= 8000000, "表情预览分辨率过高");
+                return await PosterBytes(decoder, 144);
+            }
+        }
+
         internal static async Task<BitmapImage> Preview(byte[] bytes, int edge = 2048)
         {
             using (var memory = await StreamOf(bytes))

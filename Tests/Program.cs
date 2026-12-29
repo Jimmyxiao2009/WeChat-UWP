@@ -199,7 +199,7 @@ internal static partial class Program
         Check(box.Conversations()[1].Unread == 1, "partial local read");
         box.Apply(Page(2, Msg("alice", "me", "late", 9, 14)), box.Cursor);
         Check(box.Conversations()[1].Unread == 1, "late arrival under read cutoff");
-        box.Apply(Page(3, Msg("alice", "me", "old", 4, 19)), box.Cursor, false);
+        box.Apply(LastPage(3, Msg("alice", "me", "old", 4, 19)), box.Cursor, false);
         Check(box.Conversations()[1].Unread == 1, "import is not live");
         var before = box.Cursor;
         Reject<InvalidDataException>(() => box.Apply(Page(4, Msg("alice", "me", "rollback", 5, 50),
@@ -319,6 +319,7 @@ internal static partial class Program
         fake.Respond = (op, path, request) =>
         {
             var p = new Proto(request);
+            if (op == 411 || op == 412 || op == 521 || op == 697) return DemoStickerRead(op, p);
             if (op == 182)
             {
                 var id = p.Child(3).Text(1);
@@ -571,6 +572,7 @@ internal static partial class Program
 #endif
         Vectors();
         Conversations();
+        BackgroundChecks();
         People();
         RoomNames().GetAwaiter().GetResult();
         Transfers().GetAwaiter().GetResult();
@@ -579,6 +581,7 @@ internal static partial class Program
         FriendChecks().GetAwaiter().GetResult();
         ContactCardChecks().GetAwaiter().GetResult();
         StickerChecks().GetAwaiter().GetResult();
+        OnlineStickerChecks().GetAwaiter().GetResult();
         MomentChecks().GetAwaiter().GetResult();
         ReplyChecks().GetAwaiter().GetResult();
         MetadataChecks().GetAwaiter().GetResult();

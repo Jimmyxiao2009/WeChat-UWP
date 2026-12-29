@@ -60,7 +60,8 @@ namespace WeChat.Core
                 var previous = Mail.Cursor;
                 var request = SyncPage.Request(previous, transport.DeviceType, scene);
                 var raw = await Call(138, "newsync", request, token).ConfigureAwait(false);
-                return Mail.Apply(raw, previous, live, deferInvalid: true);
+                token.ThrowIfCancellationRequested();
+                return Mail.Apply(raw, previous, live && previous.Length != 0, deferInvalid: true);
             }
             finally { syncGate.Release(); }
         }

@@ -64,7 +64,14 @@
       <DependentUpon>MainPage.xaml</DependentUpon>
     </Compile>
     <Compile Include="Properties\AssemblyInfo.cs" />
-    <Compile Include="Core\*.cs" />
+    <ProjectReference Include="..\Shared\WeChat.Shared.csproj">
+      <Project>{AE4E7F44-8810-4DA3-802B-3EE495BE45CD}</Project>
+      <Name>WeChat.Shared</Name>
+    </ProjectReference>
+    <ProjectReference Include="..\Tasks\WeChat.Tasks.csproj">
+      <Project>{256F304D-143D-4DDA-A1B0-AF103FB587F8}</Project>
+      <Name>WeChat.Tasks</Name>
+    </ProjectReference>
     <Compile Include="Features\*.cs" />
     <SilkInputs Include="..\Native\bridge.c;..\Native\Build.ps1;..\ThirdParty\Silk\src\*;..\ThirdParty\Silk\interface\*;..\ThirdParty\Silk\SOURCE.json"/>
     <Content Include="..\Native\obj\$(Platform)\WeChatSilk.dll">
@@ -73,9 +80,7 @@
     </Content>
     <Content Include="..\ThirdParty\Silk\LICENSE-MIT"><Link>ThirdParty\Silk-MIT.txt</Link></Content>
     <Content Include="..\ThirdParty\Silk\LICENSE-SDK"><Link>ThirdParty\Silk-SDK.txt</Link></Content>
-    <Compile Include="ServerConnection.cs" />
     <Compile Include="MediaPreview.cs" />
-    <Compile Include="Protocol\*.cs" />
     <Content Include="..\ThirdParty\BouncyCastle.LICENSE.txt">
       <Link>ThirdParty\BouncyCastle.LICENSE.txt</Link>
     </Content>
@@ -90,10 +95,12 @@
     <Content Include="Assets\Square150x150Logo.png" />
     <Content Include="Assets\StoreLogo.png" />
     <Content Include="Assets\SplashScreen.png" />
+    <Content Include="Assets\Wide310x150Logo.png" />
+    <Content Include="Assets\Square310x310Logo.png" />
+    <Content Include="Assets\Square71x71Logo.png" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.NETCore.UniversalWindowsPlatform" Version="5.4.7" />
-    <PackageReference Include="Portable.BouncyCastle" Version="1.8.5" />
   </ItemGroup>
   <Import Project="$(MSBuildExtensionsPath32)\Microsoft\WindowsXaml\v$(VisualStudioVersion)\Microsoft.Windows.UI.Xaml.CSharp.targets" />
   <Target Name="BuildSilk" BeforeTargets="PrepareForBuild" Inputs="@(SilkInputs)" Outputs="..\Native\obj\$(Platform)\WeChatSilk.dll">

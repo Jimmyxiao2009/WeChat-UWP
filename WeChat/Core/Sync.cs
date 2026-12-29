@@ -26,6 +26,8 @@ namespace WeChat.Core
         public int Deferred { get; internal set; }
         public int Invalid { get; internal set; }
         public int ComplexXml { get; internal set; }
+        internal bool StickersChanged;
+        internal readonly List<ChatMessage> Arrivals = new List<ChatMessage>();
         internal int Messages, Notices, Recalled, OtherControls;
         private readonly SortedDictionary<string, int> issues = new SortedDictionary<string, int>();
         internal string Issues => string.Join(", ", issues.Select(p => p.Key + "×" + p.Value));

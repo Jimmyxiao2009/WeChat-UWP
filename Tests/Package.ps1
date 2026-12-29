@@ -12,7 +12,7 @@ if ($cert.Subject -ne 'CN=WeChatDev' -or !$cert.HasPrivateKey -or $cert.NotAfter
 $tool = Join-Path ([Environment]::GetFolderPath('ProgramFilesX86')) 'Windows Kits\10\bin\10.0.15063.0\x64\signtool.exe'
 $version = ([xml](Get-Content "$root\WeChat\Package.appxmanifest" -Raw)).Package.Identity.Version
 foreach ($arch in 'ARM','x86') {
-    $name = "WeChat-UWP-$version-$arch"
+    $name = "WeChat-for-UWP-$version-$arch"
     $source = "$root\WeChat\AppPackages\WeChat_${version}_${arch}_Test"
     $dir = Join-Path $dist $arch
     $deps = Join-Path $dir Dependencies
@@ -31,9 +31,19 @@ foreach ($arch in 'ARM','x86') {
             $manifest.Identity.ProcessorArchitecture -ne $arch -or $manifest.Identity.Version -ne $version -or
             $manifest.Dependencies.TargetDeviceFamily.MinVersion -ne '10.0.10240.0') { throw 'Wrong package manifest' }
         if ($manifest.Capabilities.DeviceCapability.Name -notcontains 'microphone') { throw 'Missing audio recording capability' }
-        foreach ($path in 'WeChatSilk.dll','ThirdParty/Silk-MIT.txt','ThirdParty/Silk-SDK.txt') {
+        if ($manifest.Properties.DisplayName -ne 'WeChat for UWP' -or
+            $manifest.Applications.Application.VisualElements.DisplayName -ne 'WeChat for UWP') { throw 'Wrong app display name' }
+        $task = @($manifest.Applications.Application.Extensions.Extension | Where-Object Category -eq 'windows.backgroundTasks')
+        if ($task.Count -ne 1 -or $task[0].EntryPoint -ne 'WeChat.Tasks.SyncTask' -or
+            $task[0].BackgroundTasks.Task.Type -notcontains 'timer' -or
+            $task[0].BackgroundTasks.Task.Type -notcontains 'systemEvent' -or
+            $task[0].BackgroundTasks.Task.Type -contains 'general' -or
+            $manifest.Extensions.Extension.InProcessServer.ActivatableClass.ActivatableClassId -notcontains 'WeChat.Tasks.SyncTask') {
+            throw 'Missing release sync task or test trigger present'
+        }
+        foreach ($path in 'Assets/Square71x71Logo.png','Assets/Wide310x150Logo.png','Assets/Square310x310Logo.png','WeChatSilk.dll','ThirdParty/Silk-MIT.txt','ThirdParty/Silk-SDK.txt') {
             $part = $archive.GetEntry($path)
-            if (!$part -or $part.Length -le 0) { throw "Missing SILK component $path" }
+            if (!$part -or $part.Length -le 0) { throw "Missing app component $path" }
         }
         $silk = $archive.GetEntry('WeChatSilk.dll')
         $binary = [IO.MemoryStream]::new()
@@ -49,7 +59,7 @@ foreach ($arch in 'ARM','x86') {
             throw 'Packaged codec is stale'
         }
         $binary.Dispose()
-        if ($archive.Entries.FullName -match '(?i)(^|/)(session|history)\.bin|\.pfx$|\.key$|\.p12$|\.pdb$') {
+        if ($archive.Entries.FullName -match '(?i)(^|/)(session|history|stickers|updates)\.bin|TaskProbe|UiChecks|\.cs$|sync\.lock|\.pfx$|\.key$|\.p12$|\.pdb$') {
             throw 'Unexpected private or debugging file'
         }
         $entry = $archive.GetEntry('AppxSignature.p7x')
@@ -79,7 +89,9 @@ foreach ($arch in 'ARM','x86') {
     Get-FileHash $zip -Algorithm SHA256 | Format-List Hash,Path
 }
 $hashes = foreach ($arch in 'ARM','x86') {
-    $name = "WeChat-UWP-$version-$arch.zip"
-    (Get-FileHash -LiteralPath "$dist\$name" -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + $name
+    $base = "WeChat-for-UWP-$version-$arch"
+    foreach ($asset in "$dist\$base.zip","$dist\$arch\$base.appx") {
+        (Get-FileHash -LiteralPath $asset -Algorithm SHA256).Hash.ToLowerInvariant() + '  ' + (Split-Path -Leaf $asset)
+    }
 }
 Set-Content -LiteralPath "$dist\SHA256SUMS.txt" -Value $hashes -Encoding ASCII

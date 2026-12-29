@@ -4,6 +4,10 @@ VisualStudioVersion = 15.0.28307.0
 MinimumVisualStudioVersion = 14.0.23107.0
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WeChat", "WeChat\WeChat.csproj", "{E2FA74D6-D762-4B06-A90F-C6638CF995A9}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WeChat.Shared", "Shared\WeChat.Shared.csproj", "{AE4E7F44-8810-4DA3-802B-3EE495BE45CD}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "WeChat.Tasks", "Tasks\WeChat.Tasks.csproj", "{256F304D-143D-4DDA-A1B0-AF103FB587F8}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|ARM = Debug|ARM
@@ -24,5 +28,21 @@ Global
 		{E2FA74D6-D762-4B06-A90F-C6638CF995A9}.Release|x86.ActiveCfg = Release|x86
 		{E2FA74D6-D762-4B06-A90F-C6638CF995A9}.Release|x86.Build.0 = Release|x86
 		{E2FA74D6-D762-4B06-A90F-C6638CF995A9}.Release|x86.Deploy.0 = Release|x86
+		{AE4E7F44-8810-4DA3-802B-3EE495BE45CD}.Debug|ARM.ActiveCfg = Debug|ARM
+		{AE4E7F44-8810-4DA3-802B-3EE495BE45CD}.Debug|ARM.Build.0 = Debug|ARM
+		{AE4E7F44-8810-4DA3-802B-3EE495BE45CD}.Debug|x86.ActiveCfg = Debug|x86
+		{AE4E7F44-8810-4DA3-802B-3EE495BE45CD}.Debug|x86.Build.0 = Debug|x86
+		{AE4E7F44-8810-4DA3-802B-3EE495BE45CD}.Release|ARM.ActiveCfg = Release|ARM
+		{AE4E7F44-8810-4DA3-802B-3EE495BE45CD}.Release|ARM.Build.0 = Release|ARM
+		{AE4E7F44-8810-4DA3-802B-3EE495BE45CD}.Release|x86.ActiveCfg = Release|x86
+		{AE4E7F44-8810-4DA3-802B-3EE495BE45CD}.Release|x86.Build.0 = Release|x86
+		{256F304D-143D-4DDA-A1B0-AF103FB587F8}.Debug|ARM.ActiveCfg = Debug|ARM
+		{256F304D-143D-4DDA-A1B0-AF103FB587F8}.Debug|ARM.Build.0 = Debug|ARM
+		{256F304D-143D-4DDA-A1B0-AF103FB587F8}.Debug|x86.ActiveCfg = Debug|x86
+		{256F304D-143D-4DDA-A1B0-AF103FB587F8}.Debug|x86.Build.0 = Debug|x86
+		{256F304D-143D-4DDA-A1B0-AF103FB587F8}.Release|ARM.ActiveCfg = Release|ARM
+		{256F304D-143D-4DDA-A1B0-AF103FB587F8}.Release|ARM.Build.0 = Release|ARM
+		{256F304D-143D-4DDA-A1B0-AF103FB587F8}.Release|x86.ActiveCfg = Release|x86
+		{256F304D-143D-4DDA-A1B0-AF103FB587F8}.Release|x86.Build.0 = Release|x86
 	EndGlobalSection
 EndGlobal

@@ -48,6 +48,12 @@ namespace WeChat
 
         private Task<byte[]> LoadSticker(Uri uri, int limit, CancellationToken token) => FetchMedia(uri, limit, token, null);
 
+        internal Task<byte[]> StickerThumbnail(Uri source, CancellationToken token)
+        {
+            Core.Proto.Require(Core.MessageCard.StickerUri(source?.AbsoluteUri) != null, "表情预览地址无效");
+            return FetchMedia(source, Limit, token, null);
+        }
+
         internal async Task<byte[]> Moment(Core.MomentSource source, bool small, CancellationToken token)
         {
             Core.Proto.Require(source != null, "这条动态没有可用的媒体信息");

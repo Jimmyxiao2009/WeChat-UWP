@@ -23,11 +23,11 @@ namespace WeChat
             var header = new Grid { Margin = new Thickness(12, 12, 12, 8) };
             header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100) });
             header.ColumnDefinitions.Add(new ColumnDefinition());
-            var filter = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
+            var filter = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch, MinHeight = 44, VerticalContentAlignment = VerticalAlignment.Center };
             foreach (var type in new[] { "全部消息", "图片视频", "文件", "链接", "语音", "卡片" }) filter.Items.Add(type);
             filter.SelectedIndex = 0;
             header.Children.Add(filter);
-            var input = new TextBox { Text = query, PlaceholderText = "搜索内容、文件名或昵称",
+            var input = new TextBox { Style = (Style)Resources["CenteredField"], Text = query, PlaceholderText = "内容、文件名或昵称",
                 MaxLength = 200, Margin = new Thickness(8, 0, 0, 0) };
             Grid.SetColumn(input, 1);
             header.Children.Add(input);

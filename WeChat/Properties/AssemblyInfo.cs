@@ -1,6 +1,6 @@
 using System.Reflection;
 
-[assembly: AssemblyTitle("WeChat")]
-[assembly: AssemblyProduct("WeChat")]
+[assembly: AssemblyTitle("WeChat for UWP")]
+[assembly: AssemblyProduct("WeChat for UWP")]
 [assembly: AssemblyVersion("1.0.0.0")]
-[assembly: AssemblyFileVersion("1.0.0.0")]
+[assembly: AssemblyFileVersion("1.0.0.6")]

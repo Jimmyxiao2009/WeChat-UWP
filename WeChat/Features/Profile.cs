@@ -286,7 +286,7 @@ namespace WeChat
             var container = new Grid { Background = Brush(255,255,255) };
             container.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             container.RowDefinitions.Add(new RowDefinition());
-            var search = new TextBox { PlaceholderText = "搜索群昵称、备注或昵称", Margin = new Thickness(12) };
+            var search = new TextBox { Style = (Style)Resources["CenteredField"], PlaceholderText = "搜索群昵称、备注或昵称", Margin = new Thickness(12) };
             container.Children.Add(search);
             var list = new ListView { SelectionMode = ListViewSelectionMode.None, IsItemClickEnabled = true,
                 ItemTemplate = (DataTemplate)Resources["Thread"], ItemContainerStyle = (Style)Resources["ThreadItem"] };

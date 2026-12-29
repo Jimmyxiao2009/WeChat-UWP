@@ -57,7 +57,7 @@ namespace WeChat.Core
                     else if (message.LocalId < int.MaxValue) localSequence = Math.Max(localSequence, message.LocalId);
                     Messages.Add(id, message);
                     arrival.Add(id, arrival.Count);
-                    if (live && !message.Outgoing && message.Type != 10000 && message.Subtype != 62 &&
+                    if (live && !message.Outgoing && !message.Recalled && message.Type != 10000 && message.Subtype != 62 &&
                         message.CreatedAt > ClearThrough) Unread.Add(id);
                 }
                 if (Latest == null && Messages.Count > 1) Latest = Ordered().First();
@@ -96,6 +96,8 @@ namespace WeChat.Core
         private readonly LinkedList<string> recentRooms = new LinkedList<string>();
         private readonly List<SyncCommand> pending = new List<SyncCommand>();
         private byte[] cursor = Proto.Empty, contactCursor = Proto.Empty;
+        private bool importingHistory;
+        internal bool ImportingHistory { get { lock (gate) return importingHistory; } }
         internal byte[] ContactCursor { get { lock (gate) return (byte[])contactCursor.Clone(); } }
         private int pendingBytes;
 
@@ -290,7 +292,7 @@ namespace WeChat.Core
             // position for progress, but preserve the last committed cursor on failure.
             var page = contactStream ? new SyncPage(new Proto(response), contactRequestCursor ?? expectedCursor) :
                 new SyncPage(response, expectedCursor);
-            var updates = new List<Action>();
+            var updates = new List<InboxChange>();
             var deferred = new List<SyncCommand>();
             foreach (var cmd in page.Commands)
             {
@@ -303,11 +305,11 @@ namespace WeChat.Core
                     {
                         case 2: case 17:
                             var contact = new Contact(new Proto(cmd.Payload));
-                            updates.Add(() => UpdateContact(contact));
+                            updates.Add(new InboxChange { Contact = contact });
                             break;
                         case 4:
                             var id = Contact.DeletedId(new Proto(cmd.Payload));
-                            updates.Add(() => { contacts.Remove(id); savedAliases.Remove(id); ForgetRoom(id); });
+                            updates.Add(new InboxChange { Deleted = id });
                             break;
                         case 5:
                             var raw = new Proto(cmd.Payload);
@@ -316,7 +318,7 @@ namespace WeChat.Core
                             {
                                 if (replay) continue;
                                 var control = ReadControl.TryParse(raw, Account);
-                                if (control != null) updates.Add(() => ApplyRead(control));
+                                if (control != null) updates.Add(new InboxChange { Read = control });
                                 else deferred.Add(cmd);
                                 break;
                             }
@@ -330,11 +332,18 @@ namespace WeChat.Core
                             if (type == 10002)
                             {
                                 var root = ChatMessage.Xml(message.Body, 1024 * 1024, 20000);
+                                if (message.StickerUpdate(root))
+                                {
+                                    // A notice only invalidates our reads. Never apply any
+                                    // content, order or download address from a push.
+                                    if (!replay) page.StickersChanged = true;
+                                    break;
+                                }
                                 var recall = message.ParseRecall(raw, Account, root);
                                 if (recall != null)
                                 {
                                     page.Recalled++;
-                                    updates.Add(() => Get(recall.Peer).Recall(recall));
+                                    updates.Add(new InboxChange { Recall = recall });
                                 }
                                 else
                                 {
@@ -347,7 +356,7 @@ namespace WeChat.Core
                                     else
                                     {
                                         page.Notices++;
-                                        updates.Add(() => Get(notice.Peer).Add(notice, false));
+                                        updates.Add(new InboxChange { Message = notice });
                                     }
                                 }
                             }
@@ -355,7 +364,7 @@ namespace WeChat.Core
                             {
                                 Proto.Require(message.ServerId != 0, "No server message ID");
                                 page.Messages++;
-                                updates.Add(() => Get(message.Peer).Add(message, live));
+                                updates.Add(new InboxChange { Message = message });
                             }
                             break;
                         default: deferred.Add(cmd); break;
@@ -373,7 +382,12 @@ namespace WeChat.Core
             {
                 var position = contactStream ? contactCursor : cursor;
                 if (!replay && !position.SequenceEqual(expectedCursor)) throw new InvalidOperationException("Stale sync page");
-                foreach (var update in updates) update();
+                // An initial or reset sync can span multiple launches. Only
+                // the message stream can finish an outstanding history import.
+                bool importing = !replay && !contactStream && (!live || importingHistory || page.Code != 0);
+                foreach (var update in updates) ApplyChange(update, live && !replay && !importing, page);
+                if (background != null && !position.SequenceEqual(page.Cursor))
+                    background.Changes.AddRange(updates);
                 page.Deferred = deferred.Count;
                 if (replay)
                 {
@@ -390,7 +404,13 @@ namespace WeChat.Core
                 if (expired > 0) pending.RemoveRange(0, expired);
                 if (updates.Count != 0 || !position.SequenceEqual(page.Cursor)) revision++;
                 if (contactStream) contactCursor = (byte[])page.Cursor.Clone();
-                else cursor = (byte[])page.Cursor.Clone();
+                else
+                {
+                    bool pendingImport = importing && page.More;
+                    if (pendingImport != importingHistory) revision++;
+                    importingHistory = pendingImport;
+                    cursor = (byte[])page.Cursor.Clone();
+                }
             }
             return page;
         }

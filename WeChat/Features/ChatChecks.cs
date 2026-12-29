@@ -16,6 +16,7 @@ namespace WeChat
         private int syncSuccesses, syncCommands, syncDeferred, syncInvalid;
         private void CountPage(SyncPage page)
         {
+            if (page.StickersChanged) nextStickerSync = DateTime.MinValue;
             syncSuccesses++;
             syncCommands += page.Commands.Count;
             syncDeferred += page.Deferred;
@@ -25,11 +26,59 @@ namespace WeChat
         private static string CheckFailure(Exception ex) => ex is ServiceException ?
             "service-" + ((ServiceException)ex).Code : ex.GetType().Name;
 
+        private static string MomentFailure(Exception error)
+        {
+            if (error is MomentUnavailableException) return "unavailable";
+            if (!(error is System.IO.InvalidDataException)) return CheckFailure(error);
+            switch (error.Message)
+            {
+                case "动态与账号不匹配": return "ineligible";
+                case "动态已改变或不可见": return "changed";
+                case "动态编号不匹配": return "wrong-target";
+                case "Unknown post type": return "unknown-format";
+                case "Buffer length mismatch": return "length-mismatch";
+                case "Oversized post": return "limit";
+                case "Oversized feed cursor": return "cursor-limit";
+                case "Invalid identity": return "identity";
+                case "Invalid reply length": return "envelope-length";
+            }
+            // Map only local parser labels and small field numbers. Never export
+            // a raw exception message or the contents of the response.
+            for (int n = 1; n <= 32; n++)
+            {
+                if (error.Message == "Missing integer " + n) return "integer-" + n;
+                if (error.Message == "Missing bytes " + n) return "bytes-" + n;
+                if (error.Message == "Duplicate or mistyped field " + n) return "shape-" + n;
+            }
+            return "structure";
+        }
+
+        private static async Task CheckBackgroundRead(Mailbox mail, CancellationToken token)
+        {
+            using (var snapshot = new Session())
+            using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(token))
+            {
+                timeout.CancelAfter(TimeSpan.FromSeconds(18));
+                await snapshot.LoadState();
+                var bytes = mail.BackgroundCheckpoint();
+                try
+                {
+                    var worker = Mailbox.OpenBackground(snapshot.Account, bytes);
+                    await BackgroundSync.Read(snapshot, worker, timeout.Token);
+                    var data = worker.SaveBackground();
+                    try { Mailbox.OpenBackground(snapshot.Account, data); }
+                    finally { Array.Clear(data, 0, data.Length); }
+                }
+                finally { Array.Clear(bytes, 0, bytes.Length); }
+            }
+        }
+
         private void TestChat_Click(object sender, RoutedEventArgs e) => CheckChat(false);
         // The CLI is intended only for the registered development package. It
         // never initiates a login, sends messages, fetches chat media, or writes
         // contact settings. Only a fixed set of aggregate counters is exported.
-        internal async void CheckChat(bool report, bool includeMoments = false)
+        internal async void CheckChat(bool report, bool includeMoments = false, bool includeStickers = false,
+            bool includeBackground = false)
         {
             if (checking || (report && !Windows.ApplicationModel.Package.Current.IsDevelopmentMode)) return;
             checking = true;
@@ -82,19 +131,36 @@ namespace WeChat
                     // not export text, names, media URLs, IDs or timestamps.
                     if (report && includeMoments)
                     {
+                        string stage = "timeline";
                         try
                         {
                             var page = await Task.Run(() => account.MomentsAsync(null, ct), ct);
-                            var first = page.Posts.FirstOrDefault();
-                            if (first == null) results.Add("moment-detail=empty");
+                            results.Add("moment-timeline=ok");
+                            stage = "detail";
+                            var first = page.Posts.FirstOrDefault(account.CanInteract);
+                            if (first == null) results.Add(page.Posts.Count == 0 ?
+                                "moment-detail=empty" : "moment-detail=ineligible");
                             else
                             {
+                                if (first != page.Posts[0]) results.Add("moment-first=ineligible");
                                 var post = await Task.Run(() => account.PostAsync(first, ct), ct);
                                 results.Add("moment-detail=" + (first.SameContent(post) ? "ok" : "changed"));
                             }
                         }
-                        catch (Exception ex) { results.Add("moment-detail=" + CheckFailure(ex)); }
+                        catch (Exception ex) { results.Add("moment-" + stage + "=" + MomentFailure(ex)); }
                     }
+                    if (report && includeBackground)
+                    {
+                        try
+                        {
+                            await Task.Run(() => CheckBackgroundRead(box, ct), ct);
+                            results.Add("background-read=ok");
+                        }
+                        catch (Exception ex) { results.Add("background-read=" + CheckFailure(ex)); }
+                        results.Add("background-mode=" + (!BackgroundSync.Enabled ? "off" :
+                            BackgroundSync.Registered ? "enabled" : "missing"));
+                    }
+                    if (report && includeStickers) await CheckStickerReads(account, results, ct);
                     await SaveLocal();
                     results.Add("contact-sync=" + peopleStatus + " commands=" + peopleReceived + " invalid=" + peopleErrors +
                         " contacts=" + box.ContactCount + " empty-pinned-or-folded=" + box.EmptyPinnedOrFolded().Count);

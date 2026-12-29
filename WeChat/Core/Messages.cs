@@ -160,6 +160,26 @@ namespace WeChat.Core
             return found.FirstOrDefault();
         }
 
+        internal bool StickerUpdate(XElement root)
+        {
+            if (Type != 10002 || Outgoing || Peer != "weixin" || Sender != Peer || CreatedAt == 0 ||
+                Body.Length > 65536 || root.Name != "sysmsg" || root.Attributes().Count() != 1 ||
+                root.Elements().Count() != 1) return false;
+            string type = (string)root.Attribute("type");
+            if (type != "EmojiBackup" && type != "EmotionBackup") return false;
+            var command = root.Element(type);
+            if (command == null || command.HasAttributes || command.Elements().Any(e => e.HasElements) ||
+                command.Elements().GroupBy(e => e.Name).Any(g => g.Count() != 1) ||
+                !MediaRef.Hex32((string)command.Element("DeviceID"))) return false;
+            string code = (string)command.Element("OpCode");
+            int count = command.Elements().Count();
+            if (type == "EmojiBackup") return code == "3" && count == 2 ||
+                code == "2" && count == 3 && MediaRef.Hex32((string)command.Element("EmojiMd5"));
+            string id = (string)command.Element("ProductID");
+            return (code == "1" || code == "2") && count == 3 &&
+                !string.IsNullOrWhiteSpace(id) && id.Length <= 1024 && !id.Any(char.IsControl);
+        }
+
         internal Recall ParseRecall(Proto p, string own, XElement root)
         {
             if (root.Name != "sysmsg" || (string)root.Attribute("type") != "revokemsg") return null;

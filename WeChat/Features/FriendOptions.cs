@@ -76,7 +76,7 @@ namespace WeChat
             var panel = new StackPanel { Margin = new Thickness(16, 18, 16, 24), MaxWidth = 560 };
             var token = ShowDetail("设置备注", new ScrollViewer { Content = panel }, back);
             panel.Children.Add(LabelText(person.Nickname ?? person.DisplayName, 20));
-            var field = new TextBox { Text = person.Remark ?? "", MaxLength = 256, PlaceholderText = "输入备注名",
+            var field = new TextBox { Style = (Style)Resources["CenteredField"], Text = person.Remark ?? "", MaxLength = 256, PlaceholderText = "输入备注名",
                 Margin = new Thickness(0, 16, 0, 6), IsSpellCheckEnabled = false };
             panel.Children.Add(field);
             panel.Children.Add(LabelText("备注名仅自己可见，留空保存可清除。", 13, true));

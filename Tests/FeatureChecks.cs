@@ -526,6 +526,7 @@ internal static partial class Program
     private sealed class LoopCdn : ICdnTransport
     {
         internal byte[] Data, Small, Mid;
+        internal string Storage;
         internal bool WrongOffset, Fail, MixedFormats;
         internal int Posts;
 
@@ -557,7 +558,10 @@ internal static partial class Program
             }
             else
             {
-                Check(path == "/download" && Proto.Utf8.GetString(f["fileid"]) == "fakecdn", "object identity");
+                Check(path == (Storage == null ? "/download" : "/downloadstorage") &&
+                    Proto.Utf8.GetString(f["fileid"]) == "fakecdn", "object identity");
+                if (Storage != null) Check(Proto.Utf8.GetString(f["filekey"]) == Storage && f.Number("apptype") == 10 &&
+                    f.Number("nocheckaeskey") == 1 && f.Number("filetype") == 5, "storage identity");
                 long kind = f.Number("filetype");
                 byte[] payload = kind == 3 ? Small : kind == 2 && Mid != null ? Mid : Data;
                 end = Math.Min(end, payload.Length - 1);
@@ -1071,8 +1075,57 @@ internal static partial class Program
         Check(!pending.Verified && pending.Post==null && writes==8, "ambiguous readback never resubmitted");
     }
 
+    private static async Task CheckMomentEligibility()
+    {
+        var ct = CancellationToken.None;
+        var fake = new Fake();
+        var account = new AccountClient(fake);
+        int reads = 0;
+        var valid = ActionPost(false, false, false);
+        byte[] reply = Ok().Child(2, valid).Build();
+        fake.Respond = (op, path, raw) =>
+        {
+            Check(op == 210 && new Proto(raw).UInt(2) == 73, "only read eligible detail");
+            reads++;
+            return reply;
+        };
+        var page = new MomentsPage("me", Ok().Child(4, DemoPost("group@chatroom", 81))
+            .Child(4, DemoPost("filehelper", 80)).Child(4, DemoPost("gh_feed", 79))
+            .Child(4, DemoPost("name with spaces", 78)).Child(4, valid).Build(), null);
+        var first = page.Posts.FirstOrDefault(account.CanInteract);
+        Check(page.Posts.Count == 5 && first == page.Posts.Last(), "skip non-personal timeline entries for details");
+        foreach (var item in page.Posts.Take(4).Concat(new[] {
+            new Moment(new Proto(ActionPost(false, false, false, 0).Build()), "me"),
+            new Moment(new Proto(valid.Build()), "other") }))
+        {
+            Check(!account.CanInteract(item), "read-only timeline entry");
+            Reject<InvalidDataException>(() => account.PostAsync(item, ct).GetAwaiter().GetResult());
+            Reject<InvalidDataException>(() => account.ReactAsync(item, MomentAction.Like, null, null, ct)
+                .GetAwaiter().GetResult());
+        }
+        Check(reads == 0 && first.SameContent(await account.PostAsync(first, ct)), "only eligible post requested");
+        foreach (var missing in new[] { Ok(), Ok().Bytes(2, Proto.Empty), Ok().Child(2, new Writer().UInt(1,0)),
+            Ok().Child(2, new Writer().Text(2,"alice",32)), Ok().Child(2, new Writer().UInt(1,73).UInt(17,1)),
+            Ok().Child(2, new Writer().UInt(1,73).UInt(25,1)) })
+        {
+            reply = missing.Build();
+            Reject<MomentUnavailableException>(() => account.ReactAsync(first, MomentAction.Like, null, null, ct)
+                .GetAwaiter().GetResult());
+        }
+        foreach (var invalid in new[] { Ok().UInt(2,1), Ok().Child(2, valid).Child(2,valid),
+            Ok().Child(2, new Writer().UInt(1,74).UInt(25,1)), Ok().Child(2, new Writer().UInt(1,73)),
+            Ok().Child(2, new Writer().UInt(1,73).Text(2,"bob",32).UInt(4,first.Time)) })
+        {
+            reply = invalid.Build();
+            Reject<InvalidDataException>(() => account.ReactAsync(first, MomentAction.Like, null, null, ct)
+                .GetAwaiter().GetResult());
+        }
+        Check(reads == 12, "unavailable or mismatched post cannot authorize a write");
+    }
+
     private static async Task MomentChecks()
     {
+        await CheckMomentEligibility();
         await ReactionChecks();
         var ct = CancellationToken.None;
         var fake = new Fake();

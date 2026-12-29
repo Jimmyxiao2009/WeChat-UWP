@@ -160,7 +160,8 @@ namespace WeChat.Core
                         data = await transport.Post(ticket.Addresses[address], path, seq, body, ct).ConfigureAwait(false);
                         break;
                     }
-                    catch (IOException) when (path == "/download" && ++attempts < Math.Min(3, ticket.Addresses.Length))
+                    catch (IOException) when ((path == "/download" || path == "/downloadstorage") &&
+                        ++attempts < Math.Min(3, ticket.Addresses.Length))
                     {
                         address = (address + 1) % ticket.Addresses.Length;
                     }
@@ -270,11 +271,14 @@ namespace WeChat.Core
         }
 
         internal async Task<byte[]> Download(MediaRef media, CancellationToken ct, IProgress<int> progress,
-            int maxBytes = Limit)
+            int maxBytes = Limit, string storageKey = null)
         {
             Require(media != null && media.Valid && media.Kind > 0 && media.Length <= Limit, "媒体信息缺失或超出 25 MB");
             int ceiling = media.Kind == 3 ? 1048576 : media.Kind == 15 ? 4194304 : Limit;
             Require(maxBytes > 0 && maxBytes <= Limit, "媒体下载限制无效");
+            if (storageKey != null)
+                Require(media.Kind == 5 && media.Length > 0 && media.Length <= maxBytes &&
+                    Identity(storageKey, 1026).StartsWith("2_", StringComparison.Ordinal), "存储任务无效");
             ceiling = Math.Min(ceiling, maxBytes);
             long pictureFormat = 0, substitution = 0;
             byte[] buffer = null;
@@ -287,7 +291,12 @@ namespace WeChat.Core
                 f.Set("wxautostart", 0); f.Set("downpicformat", 1);
                 f.Set("rangestart", offset); f.Set("rangeend", end);
                 f.Set("wxmsgflag", Empty); f.Set("fileid", media.FileId);
-                var r = await Post(f, "/download", seq, ct).ConfigureAwait(false);
+                if (storageKey != null)
+                {
+                    f.Set("apptype", 10); f.Set("isstorevideo", 0); f.Set("nocheckaeskey", 1);
+                    f.Set("enablehit", 1); f.Set("existancecheck", 0); f.Set("filekey", storageKey);
+                }
+                var r = await Post(f, storageKey != null ? "/downloadstorage" : "/download", seq, ct).ConfigureAwait(false);
                 pictureFormat = Representation(r, "rsppicformat", pictureFormat);
                 substitution = Representation(r, "substituteftype", substitution);
                 var total = r.Number("totalsize");
@@ -304,6 +313,7 @@ namespace WeChat.Core
             } while (offset < buffer.Length);
             ct.ThrowIfCancellationRequested();
             var result = Transform(buffer, Key(media.AesKey), false);
+            if (storageKey != null) Require(substitution == 0 || substitution == 5, "表情包文件类型不符");
             Require(result.Length <= ceiling, "媒体文件过大");
             VerifyDownload(result, media, pictureFormat, substitution);
             return result;
