@@ -1,6 +1,7 @@
 # Activate the registered developer package with a diagnostic argument only.
-param([switch]$Chat)
+param([switch]$Chat, [switch]$Moments)
 $ErrorActionPreference = 'Stop'
+if ($Moments -and !$Chat) {throw 'Use -Chat -Moments to explicitly read the timeline and one post'}
 $package = Get-AppxPackage -Name 'WeChat.Dev'
 if (!$package -or $package.Publisher -ne 'CN=WeChatDev') { throw 'Missing WeChat.Dev developer package' }
 $family = $package.PackageFamilyName
@@ -19,19 +20,20 @@ interface IApplicationActivationManager
 }
 public static class WeChatAppLauncher
 {
-    public static uint Check(string appId, bool chat)
+    public static uint Check(string appId, bool chat, bool moments)
     {
         var cls = Type.GetTypeFromCLSID(new Guid("45BA127D-10A8-46EA-8AB7-56EA9078943C"));
         var manager = (IApplicationActivationManager)Activator.CreateInstance(cls);
         uint processId;
-        Marshal.ThrowExceptionForHR(manager.ActivateApplication(appId, chat ? "check-chat" : "check-network", 0, out processId));
+        string command = chat ? (moments ? "check-chat-moments" : "check-chat") : "check-network";
+        Marshal.ThrowExceptionForHR(manager.ActivateApplication(appId, command, 0, out processId));
         return processId;
     }
 }
 '@
 }
 $start = [DateTime]::UtcNow
-$appProcess = [WeChatAppLauncher]::Check("$family!App", $Chat.IsPresent)
+$appProcess = [WeChatAppLauncher]::Check("$family!App", $Chat.IsPresent, $Moments.IsPresent)
 Write-Output "Network check in $family (PID $appProcess)"
 do {
     Start-Sleep -Milliseconds 250
@@ -40,6 +42,7 @@ do {
         if ($Chat -and $lines[-1] -eq "complete") {
             $lines
             if ($lines -notcontains "sync=ok") { throw "Chat synchronization unconfirmed" }
+            if ($Moments -and $lines -notcontains "moment-detail=ok") { throw "Moments detail unconfirmed" }
             return
         }
         if (!$Chat -and $lines.Count -ge 3) {

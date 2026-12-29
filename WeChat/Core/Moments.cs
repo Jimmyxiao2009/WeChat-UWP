@@ -9,25 +9,58 @@ namespace WeChat.Core
     internal sealed class MomentReply
     {
         internal readonly string Author, Nickname, Text, ReplyTo;
+        internal readonly int Id, Parent;
+        internal readonly ulong LongId, LongParent;
+        internal readonly uint Time, Kind, Source;
+        internal bool Identified => Id != 0 || LongId != 0;
+        internal bool Same(MomentReply other) => other != null && Identified && Author == other.Author &&
+            Id == other.Id && LongId == other.LongId && Time == other.Time && Text == other.Text &&
+            Parent == other.Parent && LongParent == other.LongParent && ReplyTo == other.ReplyTo &&
+            Kind == other.Kind && Source == other.Source;
+        internal bool Answers(MomentReply other) => other == null ?
+            Parent == 0 && LongParent == 0 && string.IsNullOrEmpty(ReplyTo) :
+            (LongParent != 0 || Parent != 0) && (LongParent == 0 || LongParent == other.LongId) &&
+            (Parent == 0 || Parent == other.Id) && (string.IsNullOrEmpty(ReplyTo) || ReplyTo == other.Author);
+
+        private static int CommentId(ulong value)
+        {
+            // Accept a 32-bit value or a sign-extended negative int32. Never
+            // turn a different, out-of-range ID into an actionable comment.
+            int id = unchecked((int)value);
+            Proto.Require(value <= uint.MaxValue || value == unchecked((ulong)(long)id), "评论编号越界");
+            return id;
+        }
+
         internal MomentReply(Proto item)
         {
             Author = item.Text(1);
             Nickname = item.Text(2);
             Text = item.Text(5);
             ReplyTo = item.Text(9);
+            Kind = Proto.Narrow(item.Optional(4) ?? 0);
+            Source = Proto.Narrow(item.Optional(3) ?? 0);
+            Time = Proto.Narrow(item.Optional(6) ?? 0);
+            Id = CommentId(item.Optional(7) ?? 0);
+            Parent = CommentId(item.Optional(8) ?? 0);
+            LongId = item.Optional(12) ?? 0;
+            LongParent = item.Optional(11) ?? 0;
         }
 
-        internal static List<MomentReply> Read(Proto item, int field)
+        internal static List<MomentReply> Read(Proto item, int field, out bool complete)
         {
             var list = new List<MomentReply>();
-            foreach (var raw in item.Items(field).Take(256))
+            complete = true;
+            int count = 0;
+            foreach (var raw in item.Items(field))
             {
+                if (++count > 256) { complete = false; break; }
                 try
                 {
                     var p = new Proto(raw);
                     if ((p.Optional(13) ?? 0) == 0) list.Add(new MomentReply(p));
                 }
-                catch (Exception e) when (e is System.IO.InvalidDataException || e is System.Text.DecoderFallbackException) { }
+                catch (Exception e) when (e is System.IO.InvalidDataException || e is System.Text.DecoderFallbackException)
+                { complete = false; }
             }
             return list;
         }
@@ -46,9 +79,18 @@ namespace WeChat.Core
         internal IReadOnlyList<MomentMedia> Media;
         internal Uri Link;
         internal string Location;
+        internal string Reader { get; }
+        internal bool Liked => LikedBy.Any(c => c.Author == Reader);
+        internal readonly bool AllLikes, AllComments;
 
-        internal Moment(Proto item)
+        internal bool SameContent(Moment other) => other != null && Reader == other.Reader && Id == other.Id &&
+            Time == other.Time && Author == other.Author && Body == other.Body && Link == other.Link &&
+            Location == other.Location && Media.Count == other.Media.Count &&
+            Media.Select((item, i) => item.SameContent(other.Media[i])).All(same => same);
+
+        internal Moment(Proto item, string reader)
         {
+            Reader = Proto.Identity(reader);
             Id = item.UInt(1);
             Proto.Require(Id != 0, "Missing post ID");
             Author = Proto.Identity(item.Text(2));
@@ -56,8 +98,11 @@ namespace WeChat.Core
             Time = item.UInt32(4);
             Likes = Proto.Narrow(item.Optional(7) ?? 0);
             Comments = Proto.Narrow(item.Optional(10) ?? 0);
-            LikedBy = MomentReply.Read(item, 9);
-            Responses = MomentReply.Read(item, 12);
+            bool complete;
+            LikedBy = MomentReply.Read(item, 9, out complete);
+            AllLikes = complete && Likes <= LikedBy.Count;
+            Responses = MomentReply.Read(item, 12, out complete);
+            AllComments = complete && Comments <= Responses.Count;
             var raw = item.Unbuffer(5);
             Proto.Require(raw.Length <= 1024 * 1024, "Oversized post");
             var xml = ChatMessage.Xml(Proto.Utf8.GetString(raw).TrimEnd('\0'), 1024 * 1024, 20000);
@@ -134,7 +179,7 @@ namespace WeChat.Core
                     if (Oldest == 0 || id < Oldest) Oldest = id;
                     if ((item.Optional(17) ?? 0) != 0 || (item.Optional(25) ?? 0) != 0) continue;
                     if (album != null && item.Text(2) != album) { Skipped++; continue; }
-                    posts.Add(new Moment(item));
+                    posts.Add(new Moment(item, owner));
                 }
                 catch (Exception e) when (e is System.IO.InvalidDataException ||
                     e is System.Xml.XmlException || e is System.Text.DecoderFallbackException || e is UriFormatException) { Skipped++; }

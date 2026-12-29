@@ -72,7 +72,7 @@ namespace WeChat
 
         private async void ReadPosts(PostList view, bool older)
         {
-            if (view == null || view.Loading || view.Token.IsCancellationRequested ||
+            if (view == null || changingPost || view.Loading || view.Token.IsCancellationRequested ||
                 older && (view.Page?.More != true || view.Ids.Count >= 300)) return;
             var ct = view.Token;
             var account = client;
@@ -156,7 +156,7 @@ namespace WeChat
             if (entry == null || client == null || entry.View.Token.IsCancellationRequested) { host.Tag = false; return; }
             var scope = CancellationTokenSource.CreateLinkedTokenSource(entry.View.Token);
             host.Tag = scope;
-            host.Child = MomentRow(entry.Post, entry.View.Album == null, scope.Token);
+            host.Child = MomentRow(entry, scope.Token);
         }
 
         private string MomentName(string id, string nickname)
@@ -167,8 +167,10 @@ namespace WeChat
                 ?? (id == client.Mail.Account ? "我" : "朋友");
         }
 
-        private Grid MomentRow(Moment post, bool timeline, CancellationToken ct)
+        private Grid MomentRow(PostEntry entry, CancellationToken ct)
         {
+            var post = entry.Post;
+            bool timeline = entry.View.Album == null;
             var row = new Grid { Padding = new Thickness(12, 14, 12, 12) };
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(54) });
             row.ColumnDefinitions.Add(new ColumnDefinition());
@@ -229,10 +231,7 @@ namespace WeChat
                 stack.Children.Add(info);
             }
             if (!string.IsNullOrEmpty(post.Location)) stack.Children.Add(LabelText(post.Location, 13, true));
-            var counts = new List<string> { ChatRow.When(post.Time, true) };
-            if (post.Likes > 0) counts.Add("赞 " + post.Likes);
-            if (post.Comments > 0) counts.Add("评论 " + post.Comments);
-            stack.Children.Add(LabelText(string.Join("    ", counts), 13, true));
+            stack.Children.Add(PostActions(entry, ct));
             if (post.LikedBy.Count != 0 || post.Responses.Count != 0)
             {
                 var replies = new StackPanel { Padding = new Thickness(9, 5, 9, 5),
@@ -256,7 +255,12 @@ namespace WeChat
                             from += " 回复 " + MomentName(comment.ReplyTo, comments.FirstOrDefault(
                                 c => c.Author == comment.ReplyTo)?.Nickname);
                         var line = LabelText(from + "：" + comment.Text);
-                        line.IsTextSelectionEnabled = true;
+                        line.Tapped += (s,e) =>
+                        {
+                            if (ct.IsCancellationRequested || changingPost) return;
+                            e.Handled = true;
+                            CommentMenu(entry, comment, ct).ShowAt(line);
+                        };
                         replies.Children.Add(line);
                         shownComments++;
                     }
@@ -348,13 +352,18 @@ namespace WeChat
             HeaderBar.IsHitTestVisible = Timeline.IsHitTestVisible = !Modal;
         }
 
+        private CancellationToken ShowViewer(CancellationToken parent)
+        {
+            viewerSource = CancellationTokenSource.CreateLinkedTokenSource(parent);
+            PostViewer.Visibility = Visibility.Visible;
+            Detail.IsHitTestVisible = Timeline.IsHitTestVisible = HeaderBar.IsHitTestVisible = false;
+            return viewerSource.Token;
+        }
+
         private async void OpenPostMedia(MomentMedia item)
         {
             if (lifetime == null || lifetime.IsCancellationRequested || viewerSource != null) return;
-            viewerSource = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
-            var token = viewerSource.Token;
-            PostViewer.Visibility = Visibility.Visible;
-            Detail.IsHitTestVisible = Timeline.IsHitTestVisible = HeaderBar.IsHitTestVisible = false;
+            var token = ShowViewer(lifetime.Token);
             bool video = item.Full?.Video == true;
             PostViewerTitle.Text = video ? "视频" : item.Full == null ? "缩略图" : "图片";
             var note = LabelText("加载中…", 15);
@@ -371,7 +380,9 @@ namespace WeChat
                 {
                     var bitmap = await PhotoTools.Preview(bytes);
                     token.ThrowIfCancellationRequested();
-                    ViewerBody.Children.Add(ZoomImage(bitmap));
+                    Image picture;
+                    ViewerBody.Children.Add(ZoomImage(bitmap, out picture));
+                    GifPlayback.Start(picture, bytes, 640, token);
                     note.Visibility = Visibility.Collapsed;
                     return;
                 }

@@ -84,7 +84,7 @@ try {
         }
     } while ([DateTime]::UtcNow -lt $until)
     if (!$result) { throw "No UWP result from $identity" }
-    foreach ($name in 'inbox','room','profile','members','search','jump','cards','file','picture','photo','voice','me','fold','friend','remark','permissions','album','timeline','stickers','sendsticker','historydetail','selectphotos','batcherror') {
+    foreach ($name in 'inbox','room','profile','members','search','jump','cards','file','picture','photo','voice','me','fold','friend','remark','permissions','album','comment','timeline','stickers','sendsticker','historydetail','selectphotos','sortphotos','batcherror','cardpicker','sendcard','contactbubble') {
         $sample = Join-Path (Split-Path -Parent $report) "$name.png"
         if (Test-Path -LiteralPath $sample) { Copy-Item -LiteralPath $sample -Destination "$work\$name.png" }
     }

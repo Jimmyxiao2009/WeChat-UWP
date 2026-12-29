@@ -19,7 +19,7 @@ namespace WeChat
             internal long Length;
             internal bool Gif;
             internal TextBlock Caption;
-            internal Button Remove;
+            internal Button Remove, Inspect;
             internal Image Picture;
             internal Grid Row;
         }
@@ -52,16 +52,100 @@ namespace WeChat
             row.Fingerprint = digest;
         }
 
-        private static async Task<PhotoUpload> PrepareSelected(SelectedPhoto row, bool original, CancellationToken token)
+        private static async Task<byte[]> CheckedSelection(SelectedPhoto row, CancellationToken token)
         {
             var bytes = await AttachmentBytes(row.File);
             token.ThrowIfCancellationRequested();
             Proto.Require(row.Fingerprint != null && Fingerprint(bytes).SequenceEqual(row.Fingerprint),
                 "这张图片在预览后发生了变化，请重新选取");
+            return bytes;
+        }
+
+        private static async Task<PhotoUpload> PrepareSelected(SelectedPhoto row, bool original, CancellationToken token)
+        {
+            var bytes = await CheckedSelection(row, token);
             var photo = await PhotoTools.Prepare(bytes);
             token.ThrowIfCancellationRequested();
             if (original) photo.Original = bytes;
             return photo;
+        }
+
+        private async void ReviewSelected(List<SelectedPhoto> rows, SelectedPhoto current, StackPanel panel,
+            Action update, CancellationToken parent)
+        {
+            if (parent.IsCancellationRequested || viewerSource != null || sending || !rows.Contains(current)) return;
+            var ct = ShowViewer(parent);
+            var root = new Grid { MaxWidth = 760 };
+            root.RowDefinitions.Add(new RowDefinition());
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+            ViewerBody.Children.Add(root);
+            var status = LabelText("加载中…", 15);
+            status.Foreground = Brush(255,255,255);
+            status.Margin = new Thickness(14);
+            status.VerticalAlignment = VerticalAlignment.Center;
+            status.TextAlignment = TextAlignment.Center;
+            root.Children.Add(status);
+            var name = LabelText(PhotoTools.SafeName(current.File.Name), 14);
+            name.Margin = new Thickness(12, 6, 12, 6);
+            name.TextTrimming = TextTrimming.CharacterEllipsis;
+            name.MaxLines = 2;
+            name.Foreground = Brush(235,240,238);
+            Grid.SetRow(name,1);
+            root.Children.Add(name);
+            var bar = new Grid { Margin = new Thickness(6,0,6,6), RequestedTheme = ElementTheme.Dark };
+            Grid.SetRow(bar,2);
+            root.Children.Add(bar);
+            Action position = () =>
+            {
+                int index = rows.IndexOf(current);
+                PostViewerTitle.Text = "图片 " + (index + 1) + " / " + rows.Count;
+                for (int i = 0; i < bar.Children.Count; i++)
+                    ((Button)bar.Children[i]).IsEnabled = i < 2 ? index > 0 : index + 1 < rows.Count;
+            };
+            Action<int> move = delta =>
+            {
+                int next = rows.IndexOf(current) + delta;
+                if (ct.IsCancellationRequested || next < 0 || next >= rows.Count) return;
+                rows.Remove(current);
+                rows.Insert(next,current);
+                panel.Children.Remove(current.Row);
+                panel.Children.Insert(next,current.Row);
+                update();
+                position();
+            };
+            Action<int> go = delta =>
+            {
+                int next = rows.IndexOf(current) + delta;
+                if (ct.IsCancellationRequested || next < 0 || next >= rows.Count) return;
+                ClosePostViewer();
+                ReviewSelected(rows, rows[next], panel, update, parent);
+            };
+            foreach (var button in new[] { CommandButton("上一张", () => go(-1)), CommandButton("前移", () => move(-1)),
+                CommandButton("后移", () => move(1)), CommandButton("下一张", () => go(1)) })
+            {
+                button.Margin = new Thickness(2);
+                button.Padding = new Thickness(0);
+                button.FontSize = 14;
+                button.Foreground = Brush(255,255,255);
+                button.Background = Brush(43,58,51);
+                Grid.SetColumn(button,bar.ColumnDefinitions.Count);
+                bar.ColumnDefinitions.Add(new ColumnDefinition());
+                bar.Children.Add(button);
+            }
+            position();
+            try
+            {
+                var bytes = await Task.Run(() => CheckedSelection(current, ct),ct);
+                ct.ThrowIfCancellationRequested();
+                var bitmap = await PhotoTools.Preview(bytes,1440);
+                ct.ThrowIfCancellationRequested();
+                Image picture;
+                root.Children.Add(ZoomImage(bitmap, out picture));
+                GifPlayback.Start(picture, bytes, 640, ct);
+                status.Visibility = Visibility.Collapsed;
+            }
+            catch (Exception e) { if (!ct.IsCancellationRequested) status.Text = Error(e); }
         }
 
         private async Task ConfirmPhotos(IReadOnlyList<StorageFile> files)
@@ -108,6 +192,8 @@ namespace WeChat
                 for (int i = 0; i < rows.Count; i++)
                 {
                     var r = rows[i];
+                    r.Inspect.IsEnabled = !preparing && r.Fingerprint != null;
+                    Windows.UI.Xaml.Automation.AutomationProperties.SetName(r.Inspect, "预览并排序第 " + (i + 1) + " 张图片");
                     r.Caption.Text = (i + 1) + "   " + PhotoTools.SafeName(r.File.Name) + "\n" +
                         (r.Fingerprint == null ? preparing ? "等待读取" : "无法读取，请移除" : MessageCard.FileSize(r.Length));
                 }
@@ -117,7 +203,8 @@ namespace WeChat
                 info.Text = preparing ? "正在准备预览…" : rows.Count == 0 ? "没有选中的图片。" :
                     !submit.IsEnabled ? "请先移除无法读取的图片。" :
                     original.IsChecked == true ? "原图可能包含拍摄位置等信息。" :
-                    rows.Any(r => r.Gif) ? "标准图片只保留 GIF 首帧。要保留动画可单独发表情。" : "按列表顺序发送，每张将转为 JPEG。";
+                    rows.Any(r => r.Gif) ? "标准图片只保留 GIF 首帧。要保留动画可单独发表情。" : "标准图片将转为 JPEG。";
+                if (submit.IsEnabled) info.Text += "点缩略图放大或排序。";
             };
             foreach (var file in files)
             {
@@ -127,7 +214,10 @@ namespace WeChat
                 row.Row.ColumnDefinitions.Add(new ColumnDefinition());
                 row.Row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
                 row.Picture = new Image { Width = 68, Height = 68, Stretch = Windows.UI.Xaml.Media.Stretch.Uniform };
-                row.Row.Children.Add(row.Picture);
+                row.Inspect = CommandButton("", () => ReviewSelected(rows, row, panel, update, token));
+                row.Inspect.Content = row.Picture;
+                row.Inspect.Padding = row.Inspect.Margin = row.Inspect.BorderThickness = new Thickness(0);
+                row.Row.Children.Add(row.Inspect);
                 row.Caption = LabelText("", 13);
                 row.Caption.MaxLines = 3;
                 row.Caption.TextTrimming = TextTrimming.CharacterEllipsis;
@@ -137,7 +227,7 @@ namespace WeChat
                 row.Row.Children.Add(row.Caption);
                 row.Remove = CommandButton("移除", () =>
                 {
-                    if (sending || token.IsCancellationRequested) return;
+                    if (sending || token.IsCancellationRequested || viewerSource != null) return;
                     panel.Children.Remove(row.Row);
                     rows.Remove(row);
                     row.Picture.Source = null;
@@ -153,16 +243,21 @@ namespace WeChat
             original.Click += (s,e) => update();
             cancel.Click += (s,e) =>
             {
+                if (viewerSource != null) return;
                 if (transfer == null) CloseDetail();
                 else transfer.Cancel();
             };
             submit.Click += async (s,e) =>
             {
-                if (token.IsCancellationRequested || sending || transfer != null || peer != destination ||
+                if (token.IsCancellationRequested || viewerSource != null || sending || transfer != null || peer != destination ||
                     preparing || rows.Count == 0 || rows.Any(r => r.Fingerprint == null)) return;
                 SetSending(true);
                 submit.IsEnabled = original.IsEnabled = false;
-                foreach (var row in rows) row.Remove.IsEnabled = false;
+                foreach (var row in rows)
+                {
+                    row.Remove.Visibility = Visibility.Collapsed;
+                    row.Inspect.IsHitTestVisible = row.Inspect.IsTabStop = false;
+                }
                 bool hd = original.IsChecked == true;
                 bar.Visibility = Visibility.Visible;
                 cancel.Content = "停止发送";
@@ -190,8 +285,7 @@ namespace WeChat
                         await Task.Run(() => client.SendPictureAsync(destination, photo, cdn, ct, progress), ct);
                         submitted = false;
                         done++;
-                        row.Caption.Text = "已发送";
-                        row.Remove.Visibility = Visibility.Collapsed;
+                        row.Caption.Text = done + "   " + PhotoTools.SafeName(row.File.Name) + "\n已发送";
                         await Sent();
                     }
                     CloseDetail();
@@ -209,6 +303,7 @@ namespace WeChat
                     transfer.Dispose();
                     transfer = null;
                     bar.Visibility = submit.Visibility = Visibility.Collapsed;
+                    Grid.SetColumnSpan(cancel, 2);
                     cancel.Content = "返回聊天";
                     SetSending(false);
                 }

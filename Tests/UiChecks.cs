@@ -192,7 +192,7 @@ namespace WeChat
         private TestButton Command(string text)
         {
             UpdateLayout();
-            var button = ChildrenOf<TestButton>(DetailBody).FirstOrDefault(b => (string)b.Content == text);
+            var button = ChildrenOf<TestButton>(DetailBody).FirstOrDefault(b => (b.Content as string ?? b.Tag as string) == text);
             if (button == null) throw new Exception("command missing " + text);
             return button;
         }
@@ -207,6 +207,35 @@ namespace WeChat
         {
             OfflineMedia.Image = prepared.Thumbnail;
             OfflineMedia.Sticker = TestSticker();
+            var layout = new GifLayout(OfflineMedia.Sticker);
+            if (layout.Plays != 0 || layout.Frames.Count != 2) throw new Exception("looping GIF metadata");
+            var loop = await Task.Run(() => GifPlayback.Decode(global::Program.PartialGif(), 200, lifetime.Token));
+            if (loop.Pixels.Count != 4 ||
+                BitConverter.ToString(loop.Pixels[1]) != "00-00-FF-FF-00-FF-00-FF-00-00-FF-FF" ||
+                BitConverter.ToString(loop.Pixels[2]) != "00-00-FF-FF-00-00-FF-FF-FF-00-00-FF" ||
+                BitConverter.ToString(loop.Pixels[3]) != "00-00-FF-FF-00-FF-00-FF-00-00-00-00")
+                throw new Exception("partial GIF disposal " + string.Join(",", loop.Pixels.Select(x => BitConverter.ToString(x))));
+            using (var cancel = new CancellationTokenSource())
+            {
+                var legacyImage = new Image();
+                var player = GifPlayback.Play(legacyImage, OfflineMedia.Sticker, 240, cancel.Token);
+                await Until(() => legacyImage.Source is WriteableBitmap, "legacy GIF display");
+                var buffer = ((WriteableBitmap)legacyImage.Source).PixelBuffer;
+                var firstFrame = buffer.ToArray();
+                await Until(() => !firstFrame.SequenceEqual(buffer.ToArray()), "legacy GIF advances");
+                cancel.Cancel();
+                await player;
+                var replacement = new BitmapImage();
+                var other = GifPlayback.Play(legacyImage, OfflineMedia.Sticker, 240, lifetime.Token);
+                legacyImage.Source = replacement;
+                await other;
+                if (legacyImage.Source != replacement) throw new Exception("recycled GIF target overwritten");
+            }
+            var oversized = global::Program.PartialGif();
+            oversized[7] = oversized[9] = 12;
+            var still = await PhotoTools.Preview(oversized,380);
+            if (still.PixelWidth > 3 || still.PixelHeight > 1 || GifPlayback.Native && still.IsAnimatedBitmap)
+                throw new Exception("large logical screen needs a static preview");
             using (var stream = await PhotoTools.StreamOf(OfflineMedia.Sticker))
                 if ((await BitmapDecoder.CreateAsync(stream)).FrameCount != 2) throw new Exception("GIF fixture");
             if (!CdnChannel.CompleteJpeg(prepared.Standard) || !CdnChannel.CompleteJpeg(prepared.Thumbnail))
@@ -270,6 +299,40 @@ namespace WeChat
                 !ChildrenOf<TextBlock>(list).Any(b => b.Text.Contains("下次一起")) ||
                 ChildrenOf<Image>(list).Count(im => im.Source != null) < 3) throw new Exception("album images and responses");
             var entry = (PostEntry)list.Items[0];
+            var replies = entry.Post.Responses;
+            if (!CommentMenu(entry,replies[0],lifetime.Token).Items.OfType<MenuFlyoutItem>().Select(m => m.Text)
+                .SequenceEqual(new[]{"回复","复制评论"}) ||
+                CommentMenu(entry,replies[1],lifetime.Token).Items.Count != 1)
+                throw new Exception("reply requires an ID, removal requires an own comment");
+            if (ValidComment(" \r\n") || ValidComment("\ud800") || ValidComment(new string('友',22000)))
+                throw new Exception("invalid comment accepted");
+            if ((string)Command("赞 1").Content != "赞 1" || !Command("评论 2").IsEnabled)
+                throw new Exception("album reaction controls");
+            var reactionText = CommentInput();
+            var confirmation = PostConfirmation(entry.Post, MomentAction.Comment, null, reactionText);
+            if (confirmation.IsPrimaryButtonEnabled || confirmation.PrimaryButtonText != "发送")
+                throw new Exception("blank comment allowed");
+            bool opened = false;
+            confirmation.Opened += (s,e) => opened = true;
+            var pending = confirmation.ShowAsync();
+            try
+            {
+                await Until(() => opened, "comment dialog on screen");
+                reactionText.Text = "想去看看";
+                await Until(() => confirmation.IsPrimaryButtonEnabled, "comment can be confirmed");
+                await Snapshot((FrameworkElement)confirmation.Content, "comment");
+                reactionText.Text = "   ";
+                await Until(() => !confirmation.IsPrimaryButtonEnabled, "empty comment disabled");
+            }
+            finally { confirmation.Hide(); }
+            if (await pending == ContentDialogResult.Primary) throw new Exception("closing must cancel comment");
+            var prompt = PostConfirmation(entry.Post, MomentAction.Like, null, null);
+            if (prompt.SecondaryButtonText != "取消" || prompt.PrimaryButtonText != "确定")
+                throw new Exception("like confirmation");
+            ReplacePost(entry.View, entry.Post);
+            await Task.Delay(250);
+            if (entry == list.Items[0] || list.Items.Count != 2) throw new Exception("replace only one moment");
+            entry = (PostEntry)list.Items[0];
             OpenPostMedia(entry.Post.Media[0]);
             await Until(() => ChildOf<ScrollViewer>(ViewerBody) != null, "album zoom");
             GoBack();
@@ -301,6 +364,7 @@ namespace WeChat
             await ForwardSticker("alice", message, lifetime.Token);
             if (global::Program.DemoStickers != 2) throw new Exception("forward native sticker");
             await CheckBatch(root,picture,prepared);
+            await CheckContactCardUi(root);
             var record = client.Mail.RecordMedia(new ChatMessage("me", "alice", 9923,
                 (uint)DateTimeOffset.Now.ToUnixTimeSeconds(), 49, "<appmsg><type>40</type><realinnertype>19</realinnertype>" +
                 "<recorditem><recordinfo><datalist><dataitem datatype='1'><datadesc>集合</datadesc>" +
@@ -317,6 +381,40 @@ namespace WeChat
             RenderChat();
             if (Modal || replyTo != null || Draft.Text != "测试草稿") throw new Exception("recall while detail open");
             Draft.Text = "";
+        }
+
+        private async Task CheckContactCardUi(Grid root)
+        {
+            if (!ComposerMenu().Items.OfType<MenuFlyoutItem>().Select(x=>x.Text)
+                .SequenceEqual(new[]{"图片","文件","表情","名片"})) throw new Exception("unexpected composer tools");
+            await client.ProfileAsync("sun", lifetime.Token);
+            ChooseCard();
+            await Snapshot(root,"cardpicker");
+            var list = ChildOf<ListView>(DetailBody);
+            var search = ChildOf<TextBox>(DetailBody);
+            search.Text = "sunflow";
+            await Until(() => list.Items.Count == 1, "card contact filter");
+            var selection = (ChatRow)list.Items[0];
+            if (selection.Name != "私有备注" || selection.Id != "sun") throw new Exception("private selection label");
+            PreviewCard(selection.Id);
+            await WaitDetail();
+            await Snapshot(root,"sendcard");
+            if (global::Program.DemoCards != 0 ||
+                ChildrenOf<TextBlock>(DetailBody).Any(t => t.Text.Contains("私有")) ||
+                !ChildrenOf<TextBlock>(DetailBody).Any(t => t.Text == "向日葵") ||
+                !ChildrenOf<Image>(DetailBody).Any(i => i.Source != null))
+                throw new Exception("only public data on the card preview");
+            Command("取消").Press();
+            if (Modal || global::Program.DemoCards != 0) throw new Exception("cancelled card sent");
+            ChooseCard();
+            PreviewCard(selection.Id);
+            await WaitDetail();
+            Command("发送名片").Press();
+            await Until(() => !sending && !Modal,"send confirmed card");
+            await Snapshot(root,"contactbubble");
+            if (global::Program.DemoCards != 1 || shown.Single(m => m.ServerId == 9901).Card.Title != "向日葵" ||
+                !ChildrenOf<TextBlock>(Messages).Any(t => t.Text == "微信名片"))
+                throw new Exception("missing card bubble");
         }
 
         private async Task CheckBatch(Grid root, byte[] picture, PhotoUpload prepared)
@@ -336,11 +434,31 @@ namespace WeChat
             await Snapshot(root, "selectphotos");
             if (!Command("发送 (3)").IsEnabled || ChildrenOf<Image>(DetailBody).Count(b => b.Source != null) < 3)
                 throw new Exception("batch review");
-            ChildrenOf<TestButton>(DetailBody).Where(b => (string)b.Content == "移除").ElementAt(1).Press();
+            ChildrenOf<TestButton>(DetailBody).Where(b => b.Content as string == "移除").ElementAt(1).Press();
+            var thumbnails = ChildrenOf<TestButton>(DetailBody).Where(b => b.Content is Image).ToList();
+            if (thumbnails.Count != 2) throw new Exception("removed thumbnail");
+            thumbnails[0].Press();
+            await Until(() => ChildOf<ScrollViewer>(ViewerBody) != null,"open selected photo");
+            Func<string,TestButton> review = title => ChildrenOf<TestButton>(ViewerBody)
+                .Single(b => b.Content as string == title);
+            if (review("前移").IsEnabled || review("上一张").IsEnabled) throw new Exception("first photo bounds");
+            review("后移").Press();
+            await Snapshot(root,"sortphotos");
+            if (PostViewerTitle.Text != "图片 2 / 2" || review("下一张").IsEnabled || review("后移").IsEnabled)
+                throw new Exception("move selected photo");
+            review("上一张").Press();
+            await Until(() => ChildOf<ScrollViewer>(ViewerBody) != null,"previous selected photo");
+            if (PostViewerTitle.Text != "图片 1 / 2") throw new Exception("previous photo");
+            review("下一张").Press();
+            GoBack();
+            await Task.Delay(120);
+            if (!Modal || viewerSource != null || ViewerBody.Children.Count != 0 ||
+                ChildrenOf<TestButton>(DetailBody).First(b => b.Content is Image) != thumbnails[1])
+                throw new Exception("return from preview must keep the new order");
             ChildOf<CheckBox>(DetailBody).IsChecked = true;
             Command("发送 (2)").Press();
             await Until(() => !sending, "batch commit");
-            if (Modal || !global::Program.DemoHashes.SequenceEqual(new[] { CdnChannel.Digest(data[0]), CdnChannel.Digest(data[2]) }))
+            if (Modal || !global::Program.DemoHashes.SequenceEqual(new[] { CdnChannel.Digest(data[2]), CdnChannel.Digest(data[0]) }))
                 throw new Exception("batch order");
             global::Program.RejectPhoto = 4;
             await ConfirmPhotos(files);

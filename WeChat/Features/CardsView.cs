@@ -41,6 +41,14 @@ namespace WeChat
                 text.Margin = new Thickness(0);
                 body.Children.Add(text);
             }
+            else if (item.Type == 42)
+            {
+                body.Children.Add(CardHeading(card.Title, card.ContactAvatar));
+                var foot = LabelText("微信名片", 12, true);
+                foot.Margin = new Thickness(0, 5, 0, 0);
+                body.Children.Add(new Border { BorderThickness = new Thickness(0, 1, 0, 0), Margin = new Thickness(0, 7, 0, 0),
+                    BorderBrush = new Windows.UI.Xaml.Media.SolidColorBrush(Windows.UI.Color.FromArgb(35, 10, 30, 20)), Child = foot });
+            }
             else
             {
                 if (photo || item.Type == 49 && (item.InlineData?.Length > 0 || card.Thumbnail?.Valid == true))
@@ -111,7 +119,9 @@ namespace WeChat
             var token = ShowDetail(card.Kind, new ScrollViewer { Content = content }, message: item);
             var meta = LabelText(client.Mail.SenderName(item) + "   " + ChatRow.When(item.CreatedAt, true), 13, true);
             content.Children.Add(meta);
-            if (card.Title != null)
+            if (item.Type == 42)
+                content.Children.Add(CardHeading(card.Title, card.ContactAvatar));
+            else if (card.Title != null)
             {
                 var title = LabelText(card.Title, 20);
                 title.IsTextSelectionEnabled = true;
@@ -136,7 +146,7 @@ namespace WeChat
                     content.Children.Add(CommandButton("定位到原消息", () => OpenThread(item.Peer, card.QuotedId), true));
                 else content.Children.Add(LabelText("本机暂时没有原消息，可以尝试补同步。", 14, true));
             }
-            if (card.ContactId != null)
+            if (card.ContactId != null && !card.ContactId.EndsWith("@stranger", StringComparison.Ordinal))
                 content.Children.Add(CommandButton("查看名片资料", () => ShowProfile(card.ContactId, null,
                     () => CardDetails(item, card)), true));
             var info = LabelText("", 14, true);

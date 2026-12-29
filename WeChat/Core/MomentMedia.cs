@@ -10,8 +10,22 @@ namespace WeChat.Core
     {
         internal readonly MomentSource Thumbnail, Full;
         internal readonly bool Video;
+        private readonly string id;
+
+        // Signed query parameters can be renewed between page and detail.
+        internal bool SameContent(MomentMedia other)
+        {
+            if (Video != other.Video || id != other.id) return false;
+            if (!string.IsNullOrEmpty(id) && id != "0") return true;
+            var first = (Full ?? Thumbnail)?.Address;
+            var second = (other.Full ?? other.Thumbnail)?.Address;
+            return first != null && second != null && first.Host == second.Host &&
+                first.AbsolutePath == second.AbsolutePath;
+        }
+
         internal MomentMedia(XElement node)
         {
+            id = (string)node.Element("id");
             Video = (string)node.Element("type") == "6";
             var enc = node.Element("enc");
             ulong? key = null;

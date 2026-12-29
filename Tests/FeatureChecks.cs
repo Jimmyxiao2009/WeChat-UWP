@@ -99,6 +99,72 @@ internal static partial class Program
         return p;
     }
 
+    private static Writer PublicCardRecord(string nickname, uint flags, string url = "https://sample.qpic.cn/avatar")
+    {
+        return new Writer().Child(1,Sk("sun")).Child(2,Sk(nickname)).UInt(7,uint.MaxValue).UInt(8,flags)
+            .Child(10,Sk("私有备注")).Text(21,"私有签名",80).Text(19,"私有地区",80).Text(30,"sunflower",40)
+            .Text(40,url,256).Text(125,"私有其他信息",80);
+    }
+
+    private static async Task ContactCardChecks()
+    {
+        var fake = new Fake();
+        var account = new AccountClient(fake);
+        var ct = CancellationToken.None;
+        int sends = 0;
+        string name = "林林 & \"星星\" <一>";
+        string current = name;
+        uint flags = 1;
+        fake.Respond = (op,path,raw) =>
+        {
+            var p = new Proto(raw);
+            if(op == 182)
+            {
+                Check(p.Child(3).Text(1) == "sun", "lookup selected contact only");
+                return Ok().UInt(2,1).Child(3,PublicCardRecord(current,flags)).Build();
+            }
+            var item = p.Child(2);
+            var xml = item.Text(2);
+            var msg = System.Xml.Linq.XElement.Parse(xml);
+            Check(op == 522 && item.UInt(3) == 42 && item.SkString(1) == "filehelper" &&
+                msg.Name == "msg" && (string)msg.Attribute("username") == "sun" && !msg.HasElements &&
+                (string)msg.Attribute("nickname") == name && (string)msg.Attribute("alias") == "sunflower" &&
+                (string)msg.Attribute("scene") == "17" && (string)msg.Attribute("antispamticket") == "" &&
+                !xml.Contains("私有"), "escaped public fields only");
+            return Ok().UInt(2,1).Child(3,new Writer().UInt(1,0).Child(2,Sk(++sends == 1 ? "filehelper" : "other"))
+                .UInt(3,0).UInt(4,item.UInt(5)).UInt(5,0).UInt(6,0).UInt(7,0).UInt(8,(uint)(4310+sends))).Build();
+        };
+        var preview = await account.PrepareCardAsync("filehelper","sun",ct);
+        Check(preview.Nickname == name && sends == 0, "preview before sending");
+        foreach (var id in new[]{"me","r@chatroom","u@stranger","filehelper","gh_guest"})
+            Reject<InvalidDataException>(() => account.PrepareCardAsync("alice",id,ct).GetAwaiter().GetResult());
+        foreach (var dest in new[]{"gh_service","u@openim","u@stranger","weixin","me"})
+            Check(!account.CanShareCard(dest), "unsupported card destination");
+        Reject<InvalidDataException>(() => account.SendCardAsync(preview,"alice",ct).GetAwaiter().GetResult());
+        current = "新昵称";
+        Reject<InvalidDataException>(() => account.SendCardAsync(preview,"filehelper",ct).GetAwaiter().GetResult());
+        current = name;
+        foreach (var f in new uint[]{0,9})
+        {
+            flags = f;
+            Reject<InvalidDataException>(() => account.SendCardAsync(preview,"filehelper",ct).GetAwaiter().GetResult());
+        }
+        flags = 1;
+        Check(sends == 0 && account.CanShareCard("r@chatroom"), "no card for a stale or blocked selection");
+        await account.SendCardAsync(preview,"filehelper",ct);
+        var sent = account.Mail.History("filehelper").Single();
+        Check(sent.Type == 42 && sent.Card.ContactId == "sun" && sent.Card.Title == name &&
+            sent.Card.ContactAvatar == preview.Avatar && sent.Outgoing, "card round trip");
+        Reject<InvalidDataException>(() => account.SendCardAsync(preview,"filehelper",ct).GetAwaiter().GetResult());
+        Check(sends == 2 && account.Mail.MessageCount == 1, "unmatched card receipt never retried");
+        foreach (var url in new[]{"https://sample.qpic.cn/head?ticket=private", "http://test.qlogo.cn.example/",
+            "http://user@sample.qpic.cn/", "file:///avatar", "https://127.0.0.1/p"})
+        {
+            var p = new Contact(new Proto(PublicCardRecord(name,1,url).Build()),true);
+            Check(new ContactCard("me","alice",p).Avatar == "", "omit private or unrelated avatar address");
+        }
+    }
+
     private static async Task SettingsChecks()
     {
         var fake = new Fake();
@@ -689,8 +755,52 @@ internal static partial class Program
         Check(calls == 7 && a.Mail.MessageCount == 1, "no retries or false acknowledgement");
     }
 
+    // Three pixels. Two partial updates restore the previous frame and clear
+    // to transparency respectively, then a transparent delta leaves red intact.
+    internal static byte[] PartialGif() => Hex("47494638396103000100810000000000ff000000ff000000ff21f90405070000002c00000000030001000002030cc3140021f9040d0700" +
+        "00002c010000000100010000020254010021f90409070000002c02000000010001000002025c010021f90405070000002c00000000020001000002020455003b");
+
+    private static void GifChecks()
+    {
+        var bytes = PartialGif();
+        var gif = new GifLayout(bytes);
+        Check(gif.Width == 3 && gif.Height == 1 && gif.Plays == 1 && gif.Frames.Count == 4 &&
+            gif.Frames[0].Delay == 70 && gif.Frames[1].Disposal == 3 && gif.Frames[2].Disposal == 2 &&
+            gif.Frames[1].Left == 1 && gif.Frames[3].Width == 2, "GIF timing and partial frames");
+        var canvas = Hex("0000ffff0000ffffff0000ff");
+        gif.Clear(canvas, gif.Frames[2]);
+        gif.Draw(canvas, gif.Frames[3], Hex("0000000000ff00ff"));
+        Check(canvas.SequenceEqual(Hex("0000ffff00ff00ff00000000")), "GIF alpha and disposal");
+        var wide = PartialGif();
+        wide[6] = 11; wide[8] = 5; wide[11] = 2;
+        var opaque = new GifLayout(wide);
+        var screen = new byte[11 * 5 * 4];
+        var inset = new GifLayout.Frame { Top = 1, Left = 2, Height = 3, Width = 7 };
+        opaque.Clear(screen, inset);
+        Check(GifLayout.CanvasPixels(wide) == 55 && Enumerable.Range(0,55).All(i =>
+            BitConverter.ToUInt32(screen,i*4) == (i/11 > 0 && i/11 < 4 && i%11 >= 2 && i%11 < 9 ?
+            0xff00ff00u : 0)), "GIF background is confined to a partial rectangle");
+        inset.Transparent = true;
+        opaque.Clear(screen, inset, true);
+        Check(screen.All(b => b == 0), "full canvas cleared");
+        for (int i = 6; i <= 9; i++) wide[i] = 255;
+        Check(GifLayout.CanvasPixels(wide) == 65535L*65535, "logical screen area uses 64 bits");
+        Reject<InvalidDataException>(() => new GifLayout(wide));
+        Reject<InvalidDataException>(() => GifLayout.CanvasPixels(new byte[10]));
+        for (int n = 0; n < bytes.Length; n++)
+        {
+            var part = bytes.Take(n).ToArray();
+            Reject<InvalidDataException>(() => new GifLayout(part));
+        }
+        bytes[6] = 2;
+        Reject<InvalidDataException>(() => new GifLayout(bytes));
+        bytes[7] = 80;
+        Reject<InvalidDataException>(() => new GifLayout(bytes));
+    }
+
     private static async Task StickerChecks()
     {
+        GifChecks();
         await StickerSendChecks();
         var ct = CancellationToken.None;
         var plain = Proto.Utf8.GetBytes("synthetic-sticker");
@@ -778,13 +888,192 @@ internal static partial class Program
         return new Writer().UInt(1, id).Text(2, owner, 64).Text(3, "小林", 30)
             .UInt(4, (uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds()).Buffer(5, Proto.Utf8.GetBytes(xml))
             .UInt(7, 1).UInt(10, 2).Child(9, new Writer().Text(1,"bo",64).Text(2,"阿波",30))
-            .Child(12, new Writer().Text(1,"bo",64).Text(2,"阿波",30).Text(5,"下次一起！",80))
+            .Child(12, new Writer().Text(1,"bo",64).Text(2,"阿波",30).Text(5,"下次一起！",80)
+                .UInt(4,2).UInt(6,1700000001).UInt(7,36))
             .Child(12, new Writer().Text(1,owner,64).Text(2,"小林",30).Text(9,"bo",64).Text(5,"好呀",60))
             .Child(12, new Writer().Text(5,"removed",30).UInt(13,1));
     }
 
+    private static Writer ActionPost(bool liked, bool own, bool answer, uint time = 1700000000)
+    {
+        var body = Proto.Utf8.GetBytes("<TimelineObject><contentDesc>上周天气不错</contentDesc></TimelineObject>");
+        var p = new Writer().UInt(1, 73).Text(2, "alice", 20).UInt(4, time).Buffer(5, body)
+            .UInt(6,1).UInt(7, liked ? 1u : 0u).UInt(10, own ? 2u : 1u)
+            .Child(12,new Writer().Text(1,"bob",50).Text(2,"小明",32).UInt(3,1).UInt(4,2)
+                .Text(5,"有空再去",60).UInt(6,1700000008).UInt(7,8).UInt(12,ulong.MaxValue));
+        if (liked) p.Child(9,new Writer().Text(1,"me",30));
+        if (own)
+        {
+            var mine = new Writer().Text(1,"me",50).Text(2,"测试者",50).UInt(3,0).UInt(4,2)
+                .Text(5,"好呀",32).UInt(6,1700000009).UInt(7,9).UInt(12,3579);
+            if (answer) mine.UInt(8,8).Text(9,"bob",32).UInt(11,ulong.MaxValue);
+            p.Child(12,mine);
+        }
+        return p;
+    }
+
+    private static async Task CheckReactionTargets()
+    {
+        var initial = new Moment(new Proto(ActionPost(false,true,false).Build()),"me");
+        var mine = initial.Responses.Last();
+        var standard = initial.Responses.First();
+        foreach (var n in new[] { (ulong)uint.MaxValue, ulong.MaxValue })
+            Check(new MomentReply(new Proto(new Writer().UInt(7,n).Build())).Id == -1, "signed comment ID");
+        foreach (var n in new[] { (ulong)uint.MaxValue + 1, 0xffffffff7fffffffUL })
+            Reject<InvalidDataException>(() => new MomentReply(new Proto(new Writer().UInt(7,n).Build())));
+        foreach (var n in new[] { 0u, 8u, 9u })
+        {
+            var mixed = new MomentReply(new Proto(new Writer().UInt(8,n).UInt(11,standard.LongId).Build()));
+            Check(mixed.Answers(standard) == (n != 9), "all supplied parent IDs must agree");
+        }
+        var orphan = new MomentReply(new Proto(new Writer().Text(9,"bob",30).Build()));
+        Check(!orphan.Answers(null) && !orphan.Answers(standard), "missing reply IDs do not verify a comment");
+        var extra = new Writer().UInt(7,9).Text(1,"alice",32);
+        var large = ActionPost(false,true,false);
+        for(int i=0;i<254;i++) large.Child(12,new Writer().UInt(7,(ulong)(100+i)));
+        var ct = CancellationToken.None;
+        foreach (var changed in new[] { ActionPost(false,true,false).Child(12,extra), large.Child(12,extra),
+            ActionPost(false,true,false).Child(12,new Writer().UInt(7,0x100000009UL)) })
+        {
+            var fake = new Fake();
+            int requests = 0;
+            fake.Respond = (op,path,raw) =>
+            {
+                Check(op == 210 && ++requests == 1,"ambiguous comment ID must stop at preflight");
+                return Ok().Child(2,changed).Build();
+            };
+            var account = new AccountClient(fake);
+            Reject<InvalidDataException>(() => account.ReactAsync(initial,MomentAction.RemoveComment,null,mine,ct)
+                .GetAwaiter().GetResult());
+            Check(requests==1,"ambiguous delete blocked");
+        }
+        var media = new MomentMedia(System.Xml.Linq.XElement.Parse(
+            "<media><type>2</type><url>https://m.qpic.cn/one?t=a</url></media>"));
+        foreach (var path in new[] {"one?t=b","two?t=a"})
+            Check(media.SameContent(new MomentMedia(System.Xml.Linq.XElement.Parse(
+                "<media><type>2</type><url>https://m.qpic.cn/"+path+"</url></media>"))) == path.StartsWith("one"),
+                "allow renewed media credentials but reject a different photo");
+        var busy = new Fake();
+        var start = new TaskCompletionSource<bool>();
+        var finish = new TaskCompletionSource<bool>();
+        busy.Respond = (op,path,raw) =>
+        {
+            Check(op == 210, "only the original preflight runs");
+            start.TrySetResult(true);
+            finish.Task.GetAwaiter().GetResult();
+            return Ok().Child(2,ActionPost(true,true,false)).Build();
+        };
+        var same = new AccountClient(busy);
+        var pending = Task.Run(() => same.ReactAsync(initial,MomentAction.Like,null,null,ct));
+        try
+        {
+            Check(await Task.WhenAny(start.Task,Task.Delay(5000)) == start.Task, "first reaction acquired the gate");
+            Reject<InvalidDataException>(() => same.ReactAsync(initial,MomentAction.Like,null,null,ct).GetAwaiter().GetResult());
+        }
+        finally { finish.TrySetResult(true); }
+        Check((await pending).Verified, "second tap cannot duplicate a pending like");
+    }
+
+    private static async Task ReactionChecks()
+    {
+        await CheckReactionTargets();
+        var ct = CancellationToken.None;
+        var fake = new Fake();
+        var account = new AccountClient(fake);
+        bool liked=false, own=false, reply=false, corrupt=false, denied=false, blocked=false, lose=false;
+        int writes=0;
+        var tags = new HashSet<string>();
+        fake.Respond = (op,path,raw) =>
+        {
+            var p = new Proto(raw);
+            if (op == 210)
+            {
+                Check(path.EndsWith("/mmsnsobjectdetail") && p.UInt(2)==73 && p.UInt(3)==0, "preflight and readback");
+                if (lose && liked) throw new IOException("readback");
+                return Ok().Child(2,ActionPost(liked,own,reply,corrupt ? 2u : 1700000000u)).Build();
+            }
+            if (op==302)
+                return Ok().Child(2,new Writer().Child(2,Sk("me")).Child(3,Sk("测试者"))).Build();
+            if (op==182)
+                return Ok().UInt(2,1).Child(3,SettingsRecord("bob",blocked ? 9u : 1u)).Build();
+            writes++;
+            if (denied) return new Writer().Child(1,new Writer().UInt(1,21)).Build();
+            if (op == 218)
+            {
+                var item=p.Child(3);
+                Check(p.UInt(2)==1 && item.UInt(1)==73 && path.EndsWith("/mmsnsobjectop"), "targeted undo");
+                if (item.UInt(2)==5) { Check(!item.Has(3),"unlike without comment ID"); liked=false; }
+                else
+                {
+                    Check(item.UInt(2)==4 && new Proto(item.Unbuffer(3)).UInt(1)==9, "remove own comment only");
+                    own=false;
+                }
+                return Ok().Build();
+            }
+            var group=p.Child(2);
+            var action=group.Child(3);
+            Check(op == 213 && path.EndsWith("/mmsnscomment") && group.UInt(1)==73 &&
+                p.Text(3).StartsWith("sns_comment:73_") && tags.Add(p.Text(3)), "one reaction ID per press");
+            Check(action.Text(1)=="me" && action.Text(2)=="alice" && action.Text(3)=="测试者" &&
+                action.Text(4)=="alice" && action.UInt(23)==0 && action.UInt(6)==0, "public nickname and target");
+            if(action.UInt(5)==1)
+            {
+                Check(action.Text(8)=="" && !group.Has(4),"like without comment");
+                liked=true;
+            }
+            else
+            {
+                Check(action.UInt(5)==2 && action.Text(8)=="好呀","comment payload");
+                reply=group.Has(4);
+                if (reply)
+                    Check(group.Child(4).Text(1)=="bob" && group.Child(4).Text(3)=="小明" &&
+                        group.Child(4).UInt(5)==2 && group.Child(4).UInt(6)==1 &&
+                        action.UInt(7)==1700000008 && action.UInt(9)==8 && action.UInt(12)==ulong.MaxValue,
+                        "reply preserves both IDs and original public name");
+                else Check(!action.Has(9) && !action.Has(12),"root comment");
+                own=true;
+            }
+            return Ok().Build();
+        };
+        var initial = new Moment(new Proto(ActionPost(false,false,false).Build()),"me");
+        var wrong = new Moment(new Proto(ActionPost(false,false,false).Build()),"another");
+        Reject<InvalidDataException>(() => account.ReactAsync(wrong,MomentAction.Like,null,null,ct).GetAwaiter().GetResult());
+        Reject<InvalidDataException>(() => account.ReactAsync(initial,MomentAction.Comment," ",null,ct).GetAwaiter().GetResult());
+        Reject<InvalidDataException>(() => account.ReactAsync(initial,MomentAction.RemoveComment,null,
+            initial.Responses[0],ct).GetAwaiter().GetResult());
+        corrupt=true;
+        Reject<InvalidDataException>(() => account.ReactAsync(initial,MomentAction.Like,null,null,ct).GetAwaiter().GetResult());
+        corrupt=false;
+        blocked=true;
+        Reject<InvalidDataException>(() => account.ReactAsync(initial,MomentAction.Reply,"好呀",
+            initial.Responses[0],ct).GetAwaiter().GetResult());
+        blocked=false;
+        Check(writes==0,"validation before submission");
+        var star=await account.ReactAsync(initial,MomentAction.Like,null,null,ct);
+        Check(star.Verified && star.Post.Liked && writes==1,"like readback");
+        Check((await account.ReactAsync(initial,MomentAction.Like,null,null,ct)).Verified && writes==1,"noop for stale like");
+        Check((await account.ReactAsync(star.Post,MomentAction.Unlike,null,null,ct)).Verified && writes==2,"unlike");
+        foreach (var answering in new[]{false,true})
+        {
+            var result=await account.ReactAsync(initial,answering ? MomentAction.Reply : MomentAction.Comment,"好呀",
+                answering ? initial.Responses[0] : null,ct);
+            Check(result.Verified && result.Post.Responses.Count==2 && reply==answering,"confirmed new comment");
+            var echo=await account.ReactAsync(result.Post,MomentAction.RemoveComment,null,result.Post.Responses.Last(),ct);
+            Check(echo.Verified && echo.Post.Responses.Count==1,"remove own comment");
+            Reject<InvalidDataException>(() => account.ReactAsync(result.Post,MomentAction.RemoveComment,null,
+                result.Post.Responses.Last(),ct).GetAwaiter().GetResult());
+        }
+        denied=true;
+        Reject<ServiceException>(()=>account.ReactAsync(initial,MomentAction.Like,null,null,ct).GetAwaiter().GetResult());
+        denied=false;
+        lose=true;
+        var pending=await account.ReactAsync(initial,MomentAction.Like,null,null,ct);
+        Check(!pending.Verified && pending.Post==null && writes==8, "ambiguous readback never resubmitted");
+    }
+
     private static async Task MomentChecks()
     {
+        await ReactionChecks();
         var ct = CancellationToken.None;
         var fake = new Fake();
         int requests = 0;

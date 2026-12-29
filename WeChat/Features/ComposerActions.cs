@@ -46,10 +46,16 @@ namespace WeChat
         private void Tools_Click(object sender, RoutedEventArgs e)
         {
             if (peer == null || sending || Modal) return;
+            ComposerMenu().ShowAt(MoreTools);
+        }
+
+        private MenuFlyout ComposerMenu()
+        {
             var menu = new MenuFlyout();
             MenuItem(menu, "图片", () => PickAttachment(true));
             MenuItem(menu, "文件", () => PickAttachment(false));
             MenuItem(menu, "表情", Emoji);
+            if (client.CanShareCard(peer)) MenuItem(menu, "名片", ChooseCard);
             if (ChatMessage.Group(peer))
                 MenuItem(menu, "@ 群成员", () =>
                 {
@@ -57,7 +63,7 @@ namespace WeChat
                     if (room != null) ShowMembers(room, null);
                     else ShowProfile(peer);
                 });
-            menu.ShowAt(MoreTools);
+            return menu;
         }
 
         private void Emoji()
@@ -214,16 +220,18 @@ namespace WeChat
             menu.ShowAt(element);
         }
 
-        private void CopyText(string value)
+        private void CopyText(string value, TextBlock status = null)
         {
+            status = status ?? SendStatus;
             try
             {
                 var data = new DataPackage();
                 data.SetText(value);
                 Clipboard.SetContent(data);
-                SendStatus.Text = "已复制";
+                status.Text = "已复制";
             }
-            catch (Exception) { SendStatus.Text = "无法访问剪贴板"; }
+            catch (Exception) { status.Text = "无法访问剪贴板"; }
+            status.Visibility = Visibility.Visible;
         }
 
         private async void RecallMessage(ChatMessage message)

@@ -30,6 +30,7 @@ namespace WeChat.Core
         public string Detail { get; private set; }
         public Uri Link { get; private set; }
         public string ContactId { get; private set; }
+        internal string ContactAvatar { get; private set; }
         public long Size { get; private set; }
         public int DurationMs { get; private set; }
         public string Transcript { get; private set; }
@@ -200,6 +201,8 @@ namespace WeChat.Core
                     if (c.ContactId != null && (c.ContactId.Length > 256 || c.ContactId.Any(ch => char.IsWhiteSpace(ch) || char.IsControl(ch)) ||
                         ChatMessage.Group(c.ContactId))) c.ContactId = null;
                     c.Title = Clean(First(Attr(node, "nickname"), Attr(node, "alias")));
+                    c.ContactAvatar = (ContactCard.AvatarUri(Attr(node, "smallheadimgurl")) ??
+                        ContactCard.AvatarUri(Attr(node, "bigheadimgurl")))?.AbsoluteUri;
                     c.Detail = Clean(Join(Attr(node, "province"), Attr(node, "city"), Attr(node, "sign")));
                     break;
                 case 49: c.ReadApp(subtype, node); break;

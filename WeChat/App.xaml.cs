@@ -39,8 +39,8 @@ namespace WeChat
             Window.Current.Activate();
             if (args.Arguments == "check-network" && frame.Content is MainPage page)
                 page.CheckNetwork();
-            if (args.Arguments == "check-chat" && frame.Content is MainPage chat)
-                chat.CheckChat(true);
+            if ((args.Arguments == "check-chat" || args.Arguments == "check-chat-moments") && frame.Content is MainPage chat)
+                chat.CheckChat(true, args.Arguments == "check-chat-moments");
         }
     }
 }

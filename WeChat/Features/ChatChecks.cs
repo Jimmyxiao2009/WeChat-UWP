@@ -29,7 +29,7 @@ namespace WeChat
         // The CLI is intended only for the registered development package. It
         // never initiates a login, sends messages, fetches chat media, or writes
         // contact settings. Only a fixed set of aggregate counters is exported.
-        internal async void CheckChat(bool report)
+        internal async void CheckChat(bool report, bool includeMoments = false)
         {
             if (checking || (report && !Windows.ApplicationModel.Package.Current.IsDevelopmentMode)) return;
             checking = true;
@@ -78,6 +78,23 @@ namespace WeChat
                         results.Add("silk=" + (test.Length > 44 ? "ok" : "unavailable"));
                     }
                     catch (Exception ex) { results.Add("silk=" + CheckFailure(ex)); }
+                    // Only an explicit developer check reads the timeline. Do
+                    // not export text, names, media URLs, IDs or timestamps.
+                    if (report && includeMoments)
+                    {
+                        try
+                        {
+                            var page = await Task.Run(() => account.MomentsAsync(null, ct), ct);
+                            var first = page.Posts.FirstOrDefault();
+                            if (first == null) results.Add("moment-detail=empty");
+                            else
+                            {
+                                var post = await Task.Run(() => account.PostAsync(first, ct), ct);
+                                results.Add("moment-detail=" + (first.SameContent(post) ? "ok" : "changed"));
+                            }
+                        }
+                        catch (Exception ex) { results.Add("moment-detail=" + CheckFailure(ex)); }
+                    }
                     await SaveLocal();
                     results.Add("contact-sync=" + peopleStatus + " commands=" + peopleReceived + " invalid=" + peopleErrors +
                         " contacts=" + box.ContactCount + " empty-pinned-or-folded=" + box.EmptyPinnedOrFolded().Count);

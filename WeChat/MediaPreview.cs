@@ -29,14 +29,8 @@ namespace WeChat
 
         internal Task<BitmapImage> Avatar(string value, CancellationToken token)
         {
-            Uri uri;
-            if (string.IsNullOrEmpty(value) || value.Length > 2048 || !Uri.TryCreate(value, UriKind.Absolute, out uri) ||
-                !uri.IsDefaultPort || !string.IsNullOrEmpty(uri.UserInfo) ||
-                (uri.Scheme != "http" && uri.Scheme != "https") ||
-                !(uri.Host.EndsWith(".qlogo.cn", StringComparison.OrdinalIgnoreCase) ||
-                  uri.Host.EndsWith(".qpic.cn", StringComparison.OrdinalIgnoreCase) ||
-                  uri.Host == "mmhead.c2c.wechat.com" || uri.Host == "mmhead.hk.wechat.com"))
-                return Task.FromResult<BitmapImage>(null);
+            var uri = Core.ContactCard.AvatarUri(value);
+            if (uri == null) return Task.FromResult<BitmapImage>(null);
             Task<BitmapImage> result;
             if (cache.TryGetValue(value, out result))
             {

@@ -22,6 +22,7 @@ namespace WeChat
             internal TextBlock Hint;
             internal ChatMessage Item;
             internal CancellationTokenSource Loading;
+            internal CancellationTokenSource Animation;
             internal bool Failed;
         }
 
@@ -97,6 +98,9 @@ namespace WeChat
 
         private static void ReleasePreview(PreviewSlot slot)
         {
+            slot.Animation?.Cancel();
+            slot.Animation?.Dispose();
+            slot.Animation = null;
             slot.Loading?.Cancel();
             slot.Loading = null;
             slot.Picture.Source = null;
@@ -137,12 +141,20 @@ namespace WeChat
                 await previewSlots.WaitAsync(token);
                 try
                 {
-                    Action<BitmapImage> show = image =>
+                    Action<BitmapImage, byte[]> show = (image, bytes) =>
                     {
                         token.ThrowIfCancellationRequested();
                         if (slot.Loading != source || item.Peer != peer || !client.Mail.Available(item)) return;
                         bool follow = !inHistory && AtBottom();
+                        slot.Animation?.Cancel();
+                        slot.Animation?.Dispose();
+                        slot.Animation = null;
                         slot.Picture.Source = image;
+                        if (GifPlayback.Needed(bytes))
+                        {
+                            slot.Animation = CancellationTokenSource.CreateLinkedTokenSource(lifetime.Token);
+                            GifPlayback.Start(slot.Picture, bytes, 240, slot.Animation.Token);
+                        }
                         slot.Hint.Visibility = Visibility.Collapsed;
                         if (item.Card.PreviewWidth == 0 || item.Card.PreviewHeight == 0)
                         {
@@ -167,12 +179,12 @@ namespace WeChat
             }
         }
 
-        private async Task ReadPreview(ChatMessage item, CancellationToken token, Action<BitmapImage> show)
+        private async Task ReadPreview(ChatMessage item, CancellationToken token, Action<BitmapImage, byte[]> show)
         {
             var saved = CachedPreview(item);
             if (saved != null)
             {
-                show(await PhotoTools.Preview(saved.Bytes, 380));
+                show(await PhotoTools.Preview(saved.Bytes, 380), saved.Bytes);
                 return;
             }
             var account = client;
@@ -182,7 +194,7 @@ namespace WeChat
             {
                 try
                 {
-                    show(await PhotoTools.Preview(item.InlineData, 380));
+                    show(await PhotoTools.Preview(item.InlineData, 380), item.InlineData);
                     if (!sticker || StickerData.IsComplete(item.Card, item.InlineData)) return;
                     // The inline bytes may only be a still from a larger GIF.
                     // Keep them visible even if the full sticker can't be fetched.
@@ -199,7 +211,7 @@ namespace WeChat
                 {
                     var data = await media.Emoji(item.Card, token);
                     token.ThrowIfCancellationRequested();
-                    show(await PhotoTools.Preview(data, 380));
+                    show(await PhotoTools.Preview(data, 380), data);
                     CachePreview(item, data, true);
                     return;
                 }
@@ -215,7 +227,7 @@ namespace WeChat
                 {
                     var bytes = await Task.Run(() => account.FetchAsync(item, thumbnail, cdn, token, null), token);
                     token.ThrowIfCancellationRequested();
-                    show(await PhotoTools.Preview(bytes, 380));
+                    show(await PhotoTools.Preview(bytes, 380), bytes);
                     CachePreview(item, bytes, false);
                     return;
                 }
@@ -224,7 +236,7 @@ namespace WeChat
             if (!smallPicture) throw new InvalidOperationException("没有缩略图");
             var copy = await Task.Run(() => account.FetchAsync(item, standard, cdn, token, null, 1048576), token);
             token.ThrowIfCancellationRequested();
-            show(await PhotoTools.Preview(copy, 380));
+            show(await PhotoTools.Preview(copy, 380), copy);
             CachePreview(item, copy, false);
         }
     }

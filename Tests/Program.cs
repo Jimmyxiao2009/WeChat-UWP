@@ -309,7 +309,7 @@ internal static partial class Program
 
     internal const string DemoRoom = "demo@chatroom";
     internal static ICdnTransport DemoCdn() => new LoopCdn();
-    internal static int DemoSubmissions, DemoStickers, RejectPhoto = 0;
+    internal static int DemoSubmissions, DemoStickers, DemoCards, RejectPhoto = 0;
     internal static readonly System.Collections.Generic.List<string> DemoHashes =
         new System.Collections.Generic.List<string>();
 
@@ -322,6 +322,8 @@ internal static partial class Program
             if (op == 182)
             {
                 var id = p.Child(3).Text(1);
+                if (id == "sun")
+                    return Ok().UInt(2,1).Child(3,PublicCardRecord("向日葵",1)).Build();
                 if (id == DemoRoom)
                     return Ok().UInt(2, 1).Child(3, new Writer().Child(1, Sk(id)).Child(2, Sk("周末骑行小组"))
                         .UInt(7, uint.MaxValue).UInt(8, 0x802).UInt(17, 0)).Build();
@@ -337,6 +339,15 @@ internal static partial class Program
             }
             if (op == 379)
                 return Ok().Child(2, new Writer().UInt(1,10).UInt(2,71).Child(6,Sk("8.8.8.8")).Buffer(8,Hex("abcdef"))).Build();
+            if (op == 522)
+            {
+                var item = p.Child(2);
+                if (item.UInt(3) != 42 || item.SkString(1) != "alice" ||
+                    item.Text(2).Contains("私有") || !item.Text(2).Contains("向日葵"))
+                    throw new Exception("unexpected type-42 card");
+                return Ok().UInt(2, 1).Child(3, new Writer().UInt(1,0).Child(2,Sk("alice")).UInt(3,0)
+                    .UInt(4,item.UInt(5)).UInt(5,0).UInt(6,0).UInt(7,0).UInt(8,(uint)(9900 + ++DemoCards))).Build();
+            }
             if (op == 175)
             {
                 var item = p.Child(3);
@@ -566,6 +577,7 @@ internal static partial class Program
         HistoryChecks().GetAwaiter().GetResult();
         SettingsChecks().GetAwaiter().GetResult();
         FriendChecks().GetAwaiter().GetResult();
+        ContactCardChecks().GetAwaiter().GetResult();
         StickerChecks().GetAwaiter().GetResult();
         MomentChecks().GetAwaiter().GetResult();
         ReplyChecks().GetAwaiter().GetResult();

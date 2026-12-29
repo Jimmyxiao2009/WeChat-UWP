@@ -103,8 +103,10 @@ namespace WeChat
             var original = new CheckBox { Content = "发送原图  " + MessageCard.FileSize(payload.Length) };
             if (sticker)
             {
-                panel.Children.Add(new Image { Source = stickerImage, Height = 152, MaxWidth = 200,
-                    Stretch = Windows.UI.Xaml.Media.Stretch.Uniform, Margin = new Thickness(0, 12, 0, 12) });
+                var animated = new Image { Source = stickerImage, Height = 152, MaxWidth = 200,
+                    Stretch = Windows.UI.Xaml.Media.Stretch.Uniform, Margin = new Thickness(0, 12, 0, 12) };
+                panel.Children.Add(animated);
+                GifPlayback.Start(animated, payload, 320, token);
                 panel.Children.Add(LabelText(name + "  ·  " + MessageCard.FileSize(payload.Length), 15));
                 panel.Children.Add(LabelText("将按原文件发送表情，保留 GIF 动画和文件中的附加信息。", 13, true));
             }
@@ -361,9 +363,10 @@ namespace WeChat
             finally { featureBusy--; }
         }
 
-        private static ScrollViewer ZoomImage(Windows.UI.Xaml.Media.Imaging.BitmapImage bitmap)
+        private static ScrollViewer ZoomImage(Windows.UI.Xaml.Media.Imaging.BitmapImage bitmap, out Image picture)
         {
             var image = new Image { Source = bitmap, Stretch = Windows.UI.Xaml.Media.Stretch.Uniform };
+            picture = image;
             var canvas = new Grid { VerticalAlignment = VerticalAlignment.Center, HorizontalAlignment = HorizontalAlignment.Center };
             canvas.Children.Add(image);
             var zoom = new ScrollViewer { Content = canvas, ZoomMode = ZoomMode.Enabled,
@@ -386,7 +389,8 @@ namespace WeChat
                 slot.Hint.Visibility = Visibility.Collapsed;
                 slot.Picture.Source = bitmap;
             }
-            var zoom = ZoomImage(bitmap);
+            Image picture;
+            var zoom = ZoomImage(bitmap, out picture);
             var root = new Grid();
             root.RowDefinitions.Add(new RowDefinition());
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -401,8 +405,9 @@ namespace WeChat
             if (!original && item.Card.Original?.Valid == true)
                 footer.Children.Add(CommandButton("查看原图  " + MessageCard.FileSize(item.Card.Original.Length),
                     () => DownloadMedia(item, false, true)));
-            ShowDetail(thumb ? "缩略图" : converted ? "高清图片" : original ? "原图" : item.Card.Kind, root, null, "保存",
+            var view = ShowDetail(thumb ? "缩略图" : converted ? "高清图片" : original ? "原图" : item.Card.Kind, root, null, "保存",
                 async () => await SaveMedia(item, bytes, info, detailSource.Token), item);
+            GifPlayback.Start(picture, bytes, 640, view);
         }
 
         private async Task PresentVideo(ChatMessage item, byte[] data, CancellationToken ct)

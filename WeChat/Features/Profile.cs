@@ -65,6 +65,55 @@ namespace WeChat
             }
         }
 
+        private Button ProfileRow(string text, Action execute, string value = null, bool arrow = true, bool danger = false)
+        {
+            var button = CommandButton(text, execute);
+            button.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            button.BorderThickness = new Thickness(0);
+            button.Margin = new Thickness(0, 0, 0, 1);
+            button.Padding = new Thickness(14, 4, 12, 4);
+            var line = new Grid();
+            line.ColumnDefinitions.Add(new ColumnDefinition());
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var label = LabelText(text, 16);
+            if (danger) label.Foreground = Brush(182, 44, 43);
+            label.VerticalAlignment = VerticalAlignment.Center;
+            line.Children.Add(label);
+            if (!string.IsNullOrEmpty(value) || arrow)
+            {
+                var status = value == null ? (FrameworkElement)new FontIcon { Glyph = "\uE76C",
+                    FontSize = 13, Foreground = Brush(113, 132, 124) } : LabelText(value, 14, true);
+                status.Margin = new Thickness(8, 0, 0, 0);
+                status.VerticalAlignment = VerticalAlignment.Center;
+                Grid.SetColumn(status, 1);
+                line.Children.Add(status);
+            }
+            button.Content = line;
+            button.Tag = text;
+            Windows.UI.Xaml.Automation.AutomationProperties.SetName(button, value == null ? text : text + " " + value);
+            return button;
+        }
+
+        private static TextBlock ProfileSection(string label)
+        {
+            var text = LabelText(label, 14, true);
+            text.Margin = new Thickness(2, 14, 0, 6);
+            return text;
+        }
+
+        private static Grid ProfileInfo(string key, string value)
+        {
+            var line = new Grid { Background = Brush(255, 255, 255), Padding = new Thickness(14, 4, 14, 4) };
+            line.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(78) });
+            line.ColumnDefinitions.Add(new ColumnDefinition());
+            line.Children.Add(LabelText(key, 14, true));
+            var text = LabelText(value);
+            text.IsTextSelectionEnabled = true;
+            Grid.SetColumn(text, 1);
+            line.Children.Add(text);
+            return line;
+        }
+
         private void ShowProfile(string id, string sourceRoom = null, Action back = null)
         {
             if (client == null || lifetime.IsCancellationRequested || settingBusy || sending) return;
@@ -112,63 +161,54 @@ namespace WeChat
                 panel.Children.Add(heading);
                 if (person != null && !room)
                 {
-                    var region = string.Join("  ", new[] { person.Country, person.Province, person.City }
-                        .Where(s => !string.IsNullOrWhiteSpace(s)));
-                    if (region != "") panel.Children.Add(LabelText("地区    " + region));
+                    var region = string.Join("  ", new[] { person.Country == "CN" ? "中国" : person.Country,
+                        person.Province, person.City }.Where(s => !string.IsNullOrWhiteSpace(s)).Distinct());
+                    if (region != "") panel.Children.Add(ProfileInfo("地区", region));
                     if (person.Gender == 1 || person.Gender == 2)
-                        panel.Children.Add(LabelText("性别    " + (person.Gender == 1 ? "男" : "女")));
+                        panel.Children.Add(ProfileInfo("性别", person.Gender == 1 ? "男" : "女"));
                     if (!string.IsNullOrWhiteSpace(person.Signature))
-                    {
-                        var bio = LabelText("个性签名    " + person.Signature);
-                        bio.IsTextSelectionEnabled = true;
-                        panel.Children.Add(bio);
-                    }
+                        panel.Children.Add(ProfileInfo("个性签名", person.Signature));
                 }
+                panel.Children.Add(new Border { Height = 10 });
                 var kind = PeerClassifier.Classify(id, person);
                 if (!mine && person?.OrdinaryFriend == true)
                 {
                     if (person.Blocked == true) panel.Children.Add(LabelText("已加入黑名单", 14, true));
                     if (person.Starred == true) labels.Children.Add(LabelText("★ 星标朋友", 13, true));
-                    panel.Children.Add(CommandButton("设置备注", () => EditRemark(person, refresh)));
+                    panel.Children.Add(ProfileRow("设置备注", () => EditRemark(person, refresh)));
                 }
                 if (mine || kind == PeerKind.Personal && !id.Contains("@") && id != Helper)
-                    panel.Children.Add(CommandButton("朋友圈", () => ShowAlbum(id, refresh)));
+                    panel.Children.Add(ProfileRow("朋友圈", () => ShowAlbum(id, refresh)));
                 if (context != null && !mine && sourceRoom == peer && context.Members.ContainsKey(id))
                     panel.Children.Add(CommandButton("@ " + name, () => { CloseDetail(); AddMention(id, name); }, true));
                 if (!mine)
                 {
-                    panel.Children.Add(CommandButton(id == peer ? "返回聊天" : "发消息", () =>
-                    {
-                        if (id == peer) CloseDetail();
-                        else OpenThread(id);
-                    }, id != peer));
-                    panel.Children.Add(CommandButton("查找聊天记录", () => SearchMessages(id, "", refresh)));
+                    if (id != peer) panel.Children.Add(CommandButton("发消息", () => OpenThread(id), true));
+                    panel.Children.Add(ProfileRow("查找聊天记录", () => SearchMessages(id, "", refresh)));
                 }
                 if (room && count > 0)
                 {
-                    panel.Children.Add(CommandButton("查看群成员 (" + count + ")", () => ShowMembers(roster, refresh)));
+                    panel.Children.Add(ProfileRow("查看群成员", () => ShowMembers(roster, refresh), count + " 人"));
                     if (roster.Owner != null)
                         panel.Children.Add(LabelText("群主    " + (client.Mail.MemberLabel(roster, roster.Owner) ??
                             (roster.Owner == client.Mail.Account ? "我" : "群成员")), 14, true));
                 }
                 if (!mine && id != Helper && sourceRoom == null && (kind == PeerKind.Group || kind == PeerKind.Personal))
                 {
-                    panel.Children.Add(LabelText("会话设置", 17));
+                    panel.Children.Add(ProfileSection("会话设置"));
                     foreach (var option in new[] { ChatSetting.Pin, ChatSetting.Mute, ChatSetting.Fold })
                     {
                         string caption = SettingName(option);
                         bool? value = person?.Setting(option);
-                        var button = CommandButton(caption + "    " + (value == null ? "待确认" : value.Value ? "已开启" : "已关闭"),
-                            () => ChangeSetting(id, option, value != true, token, status, refresh));
-                        button.HorizontalContentAlignment = HorizontalAlignment.Left;
-                        panel.Children.Add(button);
+                        panel.Children.Add(ProfileRow(caption, () => ChangeSetting(id, option, value != true, token, status, refresh),
+                            value == null ? "待确认" : value.Value ? "已开启" : "已关闭"));
                     }
                 }
                 if (!mine && person?.OrdinaryFriend == true)
                 {
-                    panel.Children.Add(LabelText("朋友设置", 17));
+                    panel.Children.Add(ProfileSection("朋友设置"));
                     panel.Children.Add(FriendButton(person, FriendOption.Star, status, token, refresh));
-                    panel.Children.Add(CommandButton("朋友权限", () => FriendPermissions(id, refresh)));
+                    panel.Children.Add(ProfileRow("朋友权限", () => FriendPermissions(id, refresh)));
                     panel.Children.Add(FriendButton(person, FriendOption.Block, status, token, refresh));
                 }
                 panel.Children.Add(status);

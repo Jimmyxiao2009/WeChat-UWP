@@ -33,8 +33,9 @@ namespace WeChat
             bool block = option == FriendOption.Block;
             string text = on ? FriendLabel(option) :
                 block ? "移出黑名单" : option == FriendOption.Star ? "取消星标" : FriendLabel(option);
-            string label = block || option == FriendOption.Star ? text : text + "   " + (on ? "已关闭" : "已开启");
-            var button = CommandButton(currentValue.HasValue ? label : text + "   待刷新", () =>
+            string value = !currentValue.HasValue ? "待刷新" :
+                block || option == FriendOption.Star ? null : on ? "已关闭" : "已开启";
+            var button = ProfileRow(text, () =>
             {
                 string action = block || option == FriendOption.Star ? text : (on ? "开启" : "关闭") + text;
                 string note = block && on ? "加入后将无法正常接收对方的消息。" :
@@ -42,10 +43,8 @@ namespace WeChat
                     option == FriendOption.ChatsOnly && on ? "双方将仅保留聊天权限。" : "更改会同步到微信账号。";
                 ApplyFriendEdit("确认" + action, "为“" + person.DisplayName + "”" + action + "？\n" + note,
                     ct => client.ChangeFriendAsync(person.Id, option, on, ct), token, hint, refresh);
-            });
+            }, value, false, block && on);
             button.IsEnabled = currentValue.HasValue;
-            button.HorizontalContentAlignment = HorizontalAlignment.Left;
-            if (block && on) button.Foreground = Brush(182, 44, 43);
             return button;
         }
 
@@ -58,13 +57,13 @@ namespace WeChat
             var hint = LabelText("", 14, true);
             Action reload = () => FriendPermissions(id, back);
             panel.Children.Add(LabelText(person.DisplayName, 21));
-            panel.Children.Add(LabelText("权限范围", 14, true));
+            panel.Children.Add(ProfileSection("权限范围"));
             panel.Children.Add(FriendButton(person, FriendOption.ChatsOnly, hint, token, reload));
             if (person.Flag((uint)FriendOption.ChatsOnly) == true)
                 panel.Children.Add(LabelText("仅聊天已开启。关闭后可以分别设置朋友圈权限。", 13, true));
             else
             {
-                panel.Children.Add(LabelText("朋友圈", 14, true));
+                panel.Children.Add(ProfileSection("朋友圈"));
                 panel.Children.Add(FriendButton(person, FriendOption.HideMyPosts, hint, token, reload));
                 panel.Children.Add(FriendButton(person, FriendOption.HideTheirPosts, hint, token, reload));
             }

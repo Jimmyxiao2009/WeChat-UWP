@@ -94,9 +94,8 @@ namespace WeChat
             }
         }
 
-        // Phones running the original Windows 10 release only display one
-        // frame. Also flatten oversized animations to keep their frame buffers
-        // within the memory budget of a 32-bit phone.
+        // Provide a still immediately while the legacy player prepares the
+        // loop, or when an image would exceed the phone's frame buffer budget.
         private static async Task<byte[]> PosterBytes(BitmapDecoder decoder, int edge)
         {
             double scale = Math.Min(1, (double)edge / Math.Max(decoder.PixelWidth, decoder.PixelHeight));
@@ -142,10 +141,11 @@ namespace WeChat
                 var decoder = await BitmapDecoder.CreateAsync(memory);
                 Check(decoder);
                 bool multi = decoder.FrameCount > 1;
-                if (multi && (decoder.FrameCount > 180 ||
-                    (long)decoder.PixelWidth * decoder.PixelHeight * decoder.FrameCount > (edge <= 400 ? 3000000 : 8000000) ||
-                    !Windows.Foundation.Metadata.ApiInformation.IsPropertyPresent(
-                        "Windows.UI.Xaml.Media.Imaging.BitmapImage", "IsAnimatedBitmap")))
+                long area = (long)decoder.PixelWidth * decoder.PixelHeight;
+                if (Extension(bytes) == ".gif")
+                    area = Math.Max(area, GifLayout.CanvasPixels(bytes));
+                if (area > 50000000 || multi && (decoder.FrameCount > 180 ||
+                    area * decoder.FrameCount > (edge <= 400 ? 3000000 : 8000000) || !GifPlayback.Native))
                     return await Poster(decoder, edge);
                 var bitmap = new BitmapImage();
                 if (decoder.PixelWidth >= decoder.PixelHeight) bitmap.DecodePixelWidth = Math.Min(edge, (int)decoder.PixelWidth);
