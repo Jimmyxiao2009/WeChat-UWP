@@ -12,7 +12,7 @@ namespace WeChat.Core
 {
     // Addresses come exclusively from getcdndns on the authenticated account.
     // Message XML supplies object identifiers, never hosts, paths or headers.
-    internal sealed class CdnTicket : IDisposable
+    internal sealed partial class CdnTicket : IDisposable
     {
         internal readonly uint Version, User, ClientVersion;
         internal readonly string Os;
@@ -123,7 +123,7 @@ namespace WeChat.Core
         }
     }
 
-    internal sealed class CdnChannel
+    internal sealed partial class CdnChannel
     {
         internal const int Limit = 25 * 1024 * 1024;
         private readonly CdnTicket ticket;
@@ -326,7 +326,7 @@ namespace WeChat.Core
             return (b << 16) | a;
         }
         internal async Task<MediaRef> Upload(string peer, string name, byte[] bytes, byte[] thumb,
-            CancellationToken ct, IProgress<int> progress, byte[] standard = null, int width = 0, int height = 0)
+            CancellationToken ct, IProgress<int> progress, byte[] standard = null, int width = 0, int height = 0, bool video = false)
         {
             Require(bytes != null && bytes.Length > 0 && bytes.Length <= Limit - 17, "文件须小于 25 MB");
             Require(!string.IsNullOrWhiteSpace(name) && name != "." && name != ".." &&
@@ -335,7 +335,7 @@ namespace WeChat.Core
             Require(standard == null || thumb != null && standard.Length > 0 && standard.Length <= 1500000 &&
                 width > 0 && height > 0, "图片尺寸异常");
             Require(thumb == null || thumb.Length > 0 && thumb.Length <= 256 * 1024, "缩略图过大");
-            var kind = thumb == null ? 5 : standard == null ? 2 : 1;
+            var kind = video ? 4 : thumb == null ? 5 : standard == null ? 2 : 1;
             var aesKey = Random();
             var fileKey = Hex(Random());
             var hash = Digest(bytes);
@@ -363,7 +363,8 @@ namespace WeChat.Core
                     var small = Transform(thumb, aesKey, true);
                     f.Set("hasthumb", 1); f.Set("thumbfiletype", 3); f.Set("thumbtotalsize", small.Length);
                     f.Set("rawthumbsize", thumb.Length); f.Set("thumbcrc", Checksum(thumb)); f.Set("encthumbcrc", Checksum(small));
-                    f.Set("rawthumbmd5", Digest(thumb)); f.Set("thumbdata", small); f.Set("file_format", 0); f.Set("mid_format", 0);
+                    f.Set("rawthumbmd5", Digest(thumb)); f.Set("thumbdata", small);
+                    if (!video) { f.Set("file_format", 0); f.Set("mid_format", 0); }
                     if (standard != null)
                     {
                         var middle = Transform(standard, aesKey, true);

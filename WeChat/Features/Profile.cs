@@ -177,8 +177,25 @@ namespace WeChat
                     if (person.Starred == true) labels.Children.Add(LabelText("★ 星标朋友", 13, true));
                     panel.Children.Add(ProfileRow("设置备注", () => EditRemark(person, refresh)));
                 }
+                if (mine)
+                {
+                    panel.Children.Add(ProfileRow("编辑个人资料", () => PersonalEdit(person, refresh)));
+                    panel.Children.Add(ProfileRow("我的二维码", () => ProfilePicture(id, true, refresh)));
+                }
+                if (kind == PeerKind.Official || kind == PeerKind.Service || id.StartsWith("gh_", StringComparison.Ordinal) && !id.Contains("@"))
+                    panel.Children.Add(ProfileRow("公众号菜单与通知", () => OfficialPage(id, refresh)));
+                if (AccountClient.IsRoom(id))
+                {
+                    panel.Children.Add(ProfileRow("群公告与置顶消息", () => GroupDetails(id, refresh)));
+                    panel.Children.Add(ProfileRow("群二维码", () => ProfilePicture(id, true, refresh)));
+                    panel.Children.Add(ProfileRow("群管理", () => ManageRoom(id, refresh)));
+                }
+                if (id != Helper) photo.Tapped += (s, e) => ProfilePicture(id, false, refresh);
                 if (mine || kind == PeerKind.Personal && !id.Contains("@") && id != Helper)
+                {
                     panel.Children.Add(ProfileRow("朋友圈", () => ShowAlbum(id, refresh)));
+                    panel.Children.Add(ProfileRow("置顶朋友圈", () => PinnedAlbum(id, refresh)));
+                }
                 if (context != null && !mine && sourceRoom == peer && context.Members.ContainsKey(id))
                     panel.Children.Add(CommandButton("@ " + name, () => { CloseDetail(); AddMention(id, name); }, true));
                 if (!mine)
@@ -210,6 +227,7 @@ namespace WeChat
                     panel.Children.Add(FriendButton(person, FriendOption.Star, status, token, refresh));
                     panel.Children.Add(ProfileRow("朋友权限", () => FriendPermissions(id, refresh)));
                     panel.Children.Add(FriendButton(person, FriendOption.Block, status, token, refresh));
+                    panel.Children.Add(ProfileRow("删除好友", () => RemoveFriend(person, refresh), danger: true));
                 }
                 panel.Children.Add(status);
             };

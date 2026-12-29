@@ -61,6 +61,19 @@ namespace WeChat
                 throw new Exception("sender label not updated");
             await Snapshot(root, "room");
             await CheckVisibleRead();
+            var testMessage = client.Mail.History(id).First(m => m.Type == 1);
+            Translation(testMessage);
+            await WaitDetail();
+            Command("识别原文语种");
+            if (ChildOf<ComboBox>(DetailBody).SelectedIndex != 0) throw new Exception("translation default");
+            await Snapshot(root, "translation");
+            GoBack();
+            ScheduleReminder(testMessage);
+            await WaitDetail();
+            Command("10 分钟后");
+            Command("24 小时后");
+            GoBack();
+            if (Modal || peer != id) throw new Exception("lost chat after tools");
             double empty = Draft.ActualHeight;
             Draft.Text = "你好，微信";
             await Snapshot(Composer, "input");
@@ -92,6 +105,32 @@ namespace WeChat
             await Task.Delay(450);
             if (SearchToggle.Visibility != Visibility.Collapsed) throw new Exception("profile pivot");
             await Snapshot(root, "me");
+            NewPeople();
+            await WaitDetail();
+            Command("在线查找");
+            await Snapshot(root, "newpeople");
+            GoBack();
+            GroupDirectory();
+            await WaitDetail();
+            Command("发起群聊");
+            Command("同步微信上的群聊");
+            GoBack();
+            WriteMoment_Click(null, null);
+            await WaitDetail();
+            Command("发表");
+            if (ChildOf<ComboBox>(DetailBody)?.SelectedIndex != 0) throw new Exception("public by default");
+            await Snapshot(root, "composepost");
+            GoBack();
+            FavoriteHome();
+            await WaitDetail();
+            Command("新建文字收藏").Press();
+            await WaitDetail();
+            if (DetailTitle.Text != "添加到收藏") throw new Exception("favorite navigation");
+            Command("收藏");
+            GoBack();
+            await WaitDetail();
+            if (DetailTitle.Text != "收藏") throw new Exception("favorites back");
+            GoBack();
             ShellAlerts.Toasts = true;
             Notifications_Click(null, null);
             await Snapshot(root, "notifications");
@@ -510,7 +549,7 @@ namespace WeChat
         private async Task CheckContactCardUi(Grid root)
         {
             if (!ComposerMenu().Items.OfType<MenuFlyoutItem>().Select(x=>x.Text)
-                .SequenceEqual(new[]{"图片","文件","表情","名片"})) throw new Exception("unexpected composer tools");
+                .SequenceEqual(new[]{"图片","视频","文件","表情","名片"})) throw new Exception("unexpected composer tools");
             await client.ProfileAsync("sun", lifetime.Token);
             ChooseCard();
             await Snapshot(root,"cardpicker");

@@ -319,6 +319,7 @@ internal static partial class Program
         fake.Respond = (op, path, request) =>
         {
             var p = new Proto(request);
+            if (op == 400) return new Writer().UInt(1, 0).Build();
             if (op == 411 || op == 412 || op == 521 || op == 697) return DemoStickerRead(op, p);
             if (op == 182)
             {
@@ -583,6 +584,7 @@ internal static partial class Program
         StickerChecks().GetAwaiter().GetResult();
         OnlineStickerChecks().GetAwaiter().GetResult();
         MomentChecks().GetAwaiter().GetResult();
+        ApiChecks().GetAwaiter().GetResult();
         ReplyChecks().GetAwaiter().GetResult();
         MetadataChecks().GetAwaiter().GetResult();
         ReadState();

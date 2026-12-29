@@ -58,6 +58,16 @@ namespace WeChat.Core
 
     public sealed partial class AccountClient
     {
+        private Task<byte[]> ContactRpcRawAsync(int op, byte[] body, CancellationToken ct)
+        {
+            switch (op)
+            {
+                case 681: return Call(op, "oplog", body, ct);
+                case 3990: return Call(op, "batchmodcontacttype", body, ct);
+                default: throw new ArgumentOutOfRangeException(nameof(op));
+            }
+        }
+
         private static void CheckWrite(ulong value)
         {
             int code = unchecked((int)value);
@@ -67,7 +77,7 @@ namespace WeChat.Core
 
         private async Task WriteContact(byte[] request, CancellationToken ct)
         {
-            var reply = new Proto(await Call(681, "oplog", request, ct).ConfigureAwait(false));
+            var reply = new Proto(await ContactRpcRawAsync(681, request, ct).ConfigureAwait(false));
             CheckWrite(reply.UInt(1));
             var ret = reply.Child(2);
             var values = ret.Numbers(2).Take(2).ToList();
@@ -119,7 +129,7 @@ namespace WeChat.Core
                     uint action = on ? 1u : 2u;
                     var item = new Writer().Text(1, id, 256).UInt(2, (uint)option).UInt(3, action);
                     var request = new Writer().Bytes(1, transport.CreateBaseRequest()).UInt(2, 1).Child(3, item);
-                    var p = new Proto(await Call(3990, "batchmodcontacttype", request.Build(), ct).ConfigureAwait(false));
+                    var p = new Proto(await ContactRpcRawAsync(3990, request.Build(), ct).ConfigureAwait(false));
                     CheckWrite(p.Child(1).UInt(1));
                     Require(p.UInt(2) == 1, "好友权限回执数量不符");
                     var result = p.Child(3);

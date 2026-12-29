@@ -283,6 +283,7 @@ namespace WeChat
             var menu = new MenuFlyout();
             MenuItem(menu, "聊天信息", () => ShowProfile(row.Id));
             MenuItem(menu, "查找聊天记录", () => SearchMessages(row.Id));
+            if (row.Id != client.Mail.Account) MenuItem(menu, "同步已读状态", () => ReadOptions(row.Id));
             MenuItem(menu, row.Unread > 0 ? "本机标为已读" : "本机标为未读", async () =>
             {
                 if (row.Unread == 0) client.Mail.MarkUnread(row.Id);

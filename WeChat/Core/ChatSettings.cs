@@ -36,7 +36,7 @@ namespace WeChat.Core
         internal bool? Setting(ChatSetting setting) => setting == ChatSetting.Pin ? Pinned :
             setting == ChatSetting.Mute ? Muted : Folded;
 
-        private static byte[] Log(uint op, byte[] payload) => new Writer().Child(1,
+        internal static byte[] Log(uint op, byte[] payload) => new Writer().Child(1,
             new Writer().UInt(1, 1).Child(2, new Writer().UInt(1, op).Buffer(2, payload))).Build();
 
         private byte[] GroupFlag(uint op, bool on) => Log(op, new Writer()
@@ -131,6 +131,7 @@ namespace WeChat.Core
                 Mail.UpdateContact(contact);
                 return Mail.FindContact(id);
             }
+            if (id.EndsWith("@openim", StringComparison.Ordinal)) return await OpenImAsync(id, null, ct).ConfigureAwait(false);
             var lookup = await ContactsAsync(new[] { id }, ct).ConfigureAwait(false);
             if (lookup.Results.Count > 0 && lookup.Results[0] != 0)
                 throw new ServiceException(lookup.Results[0]);

@@ -14,4 +14,20 @@ if ($declarations.Count -ne 116 -or $diff -or ($listed | Group-Object | Where-Ob
     $diff | Format-Table
     throw 'Review missing, duplicate or new account methods'
 }
+$states = @{}
+foreach ($row in $rows) {
+    $parts = $row.Split('|')
+    $count = [regex]::Matches($parts[3], '\x60([a-z_0-9]+)\x60').Count
+    if ($count -eq 0) { continue }
+    $state = $parts[1].Trim()
+    $states[$state] += $count
+}
+$intro = (Get-Content -LiteralPath $doc -Encoding UTF8 | Select-Object -First 3) -join ' '
+foreach ($state in $states.Keys) {
+    $n = $states[$state]
+    if ($intro -notmatch ("(?<![0-9])" + $n + "\s+\u4e2a\s*" + [regex]::Escape($state))) {
+        throw "Summary count mismatch for $state ($n)"
+    }
+    Write-Output "$state $n"
+}
 Write-Output "Matched $($listed.Count) unique scoped operations. Check implementation status manually."

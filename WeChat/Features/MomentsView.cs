@@ -16,6 +16,8 @@ namespace WeChat
         private sealed class PostList
         {
             internal string Album;
+            internal Action Return;
+            internal readonly HashSet<ulong> Top = new HashSet<ulong>();
             internal CancellationToken Token;
             internal ListView List;
             internal TextBlock Hint;
@@ -53,7 +55,7 @@ namespace WeChat
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             var album = new PostList
             {
-                Album = id,
+                Album = id, Return = () => ShowAlbum(id, back),
                 List = new ListView { ItemContainerStyle = (Style)Resources["ThreadItem"],
                     ItemTemplate = (DataTemplate)Resources["PostTemplate"], SelectionMode = ListViewSelectionMode.None },
                 Hint = LabelText("", 13, true)
@@ -95,6 +97,12 @@ namespace WeChat
                     cursor = await Task.Run(() => view.Album == null ? account.MomentsAsync(previous, ct) :
                         account.AlbumAsync(view.Album, previous, ct), ct);
                     ct.ThrowIfCancellationRequested();
+                    if (!older && page == 0)
+                    {
+                        view.Top.Clear();
+                        foreach (var top in cursor.Pinned) view.Top.Add(top.Id);
+                        buffered.AddRange(cursor.Pinned);
+                    }
                     buffered.AddRange(cursor.Posts);
                     skipped += cursor.Skipped;
                     if (!cursor.More || cursor.ContinueId == 0 || buffered.Count >= 50) break;
@@ -232,7 +240,10 @@ namespace WeChat
                 stack.Children.Add(info);
             }
             if (!string.IsNullOrEmpty(post.Location)) stack.Children.Add(LabelText(post.Location, 13, true));
+            if (entry.View.Top.Contains(post.Id)) stack.Children.Add(LabelText("置顶动态", 13, true));
             stack.Children.Add(PostActions(entry, ct));
+            if (post.Author == client.Mail.Account && !entry.Unavailable)
+                stack.Children.Add(CommandButton("管理我的动态", () => { if (!ct.IsCancellationRequested) OwnPost(post, entry.View.Return); }));
             if (post.LikedBy.Count != 0 || post.Responses.Count != 0)
             {
                 var replies = new StackPanel { Padding = new Thickness(9, 5, 9, 5),

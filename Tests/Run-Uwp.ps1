@@ -45,6 +45,7 @@ Copy-Item -LiteralPath "$PSScriptRoot\BackgroundChecks.cs","$PSScriptRoot\Online
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Program.cs') -Destination $project
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'UiChecks.cs') -Destination $project
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'FeatureChecks.cs') -Destination $project
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'ApiChecks.cs') -Destination $project
 $manifest = Join-Path $project 'Package.appxmanifest'
 $xml = (Get-Content -LiteralPath $manifest -Raw -Encoding UTF8).Replace('Name="WeChat.Dev"', ('Name="' + $identity + '"'))
 $xml = $xml.Replace('<Task Type="timer" />', '<Task Type="timer" /><Task Type="general" />')
@@ -53,7 +54,7 @@ $xml = $xml.Replace('DisplayName="WeChat for UWP"', 'DisplayName="WeChat Local T
 Set-Content -LiteralPath $manifest -Value $xml -Encoding UTF8
 $csproj = Join-Path $project 'WeChat.csproj'
 $xml = (Get-Content -LiteralPath $csproj -Raw -Encoding UTF8).Replace('<Compile Include="Features\*.cs" />',
-    '<Compile Include="Features\*.cs" /><Compile Include="Program.cs" /><Compile Include="BackgroundChecks.cs" /><Compile Include="OnlineStickerChecks.cs" /><Compile Include="UiChecks.cs" /><Compile Include="FeatureChecks.cs" />')
+    '<Compile Include="Features\*.cs" /><Compile Include="Program.cs" /><Compile Include="BackgroundChecks.cs" /><Compile Include="OnlineStickerChecks.cs" /><Compile Include="UiChecks.cs" /><Compile Include="FeatureChecks.cs" /><Compile Include="ApiChecks.cs" />')
 Set-Content -LiteralPath $csproj -Value $xml -Encoding UTF8
 # Make buttons invokable in the isolated test process. No desktop automation or
 # external service is used. All preview and CDN requests go to in-memory fakes.
@@ -114,7 +115,7 @@ try {
         }
     } while ([DateTime]::UtcNow -lt $until)
     if (!$result) { throw "No UWP result from $identity" }
-    foreach ($name in 'inbox','room','input','multiline','wrapped','filter','filtered','profile','members','search','jump','cards','file','picture','photo','voice','me','notifications','fold','friend','remark','permissions','album','comment','timeline','saved','packs','packdetail','packstore','managesticker','stickers','sendsticker','historydetail','selectphotos','sortphotos','batcherror','cardpicker','sendcard','contactbubble') {
+    foreach ($name in 'inbox','room','translation','newpeople','composepost','input','multiline','wrapped','filter','filtered','profile','members','search','jump','cards','file','picture','photo','voice','me','notifications','fold','friend','remark','permissions','album','comment','timeline','saved','packs','packdetail','packstore','managesticker','stickers','sendsticker','historydetail','selectphotos','sortphotos','batcherror','cardpicker','sendcard','contactbubble') {
         $sample = Join-Path (Split-Path -Parent $report) "$name.png"
         if (Test-Path -LiteralPath $sample) { Copy-Item -LiteralPath $sample -Destination "$work\$name.png" }
     }

@@ -15,7 +15,7 @@ namespace WeChat.Protocol
 
         public async Task<byte[]> Post(string ip, string path, int sequence, byte[] body, CancellationToken token)
         {
-            if (!CdnTicket.PublicAddress(ip) || (path != "/download" && path != "/uploadv3" && path != "/downloadstorage") ||
+            if (!CdnTicket.PublicAddress(ip) || (path != "/download" && path != "/uploadv3" && path != "/downloadstorage" && !CdnChannel.LargePath(path, sequence)) ||
                 sequence < 1 || body.Length > CdnFields.Max) throw new ArgumentException("CDN 请求参数错误");
             // The upstream chat CDN uses a binary HTTP carrier on TCP 443. Object
             // data is encrypted separately. Don't follow redirects or forward cookies.

@@ -64,19 +64,41 @@ namespace WeChat.Core
                 new XElement("lowurl", ""), quote);
             var xml = app.ToString(SaveOptions.DisableFormatting) +
                 new XElement("fromusername", Mail.Account).ToString(SaveOptions.DisableFormatting);
+            return await SendAppWithSourceAsync(reply, 57, xml, ct).ConfigureAwait(false);
+        }
+
+        internal Task<ChatMessage> ShareAsync(OutgoingMessage link, string title, string description, CancellationToken ct)
+        {
+            var uri = MessageCard.WebLink(link.Content);
+            Require(link.Source == null && link.Type == 1 && uri != null, "链接无效");
+            title = MessageCard.Clean(title, 512) ?? uri.Host;
+            var app = new XElement("appmsg", new XAttribute("appid", ""), new XAttribute("sdkver", 0),
+                new XElement("title", title), new XElement("des", MessageCard.Clean(description, 2048) ?? ""),
+                new XElement("action", "view"), new XElement("type", 5), new XElement("showtype", 0),
+                new XElement("url", uri.AbsoluteUri), new XElement("lowurl", ""), new XElement("thumburl", ""),
+                new XElement("sourceusername", ""), new XElement("sourcedisplayname", ""));
+            var xml = app.ToString(SaveOptions.DisableFormatting) +
+                new XElement("fromusername", Mail.Account).ToString(SaveOptions.DisableFormatting);
+            return SendAppWithSourceAsync(link, 5, xml, ct);
+        }
+
+        private async Task<ChatMessage> SendAppWithSourceAsync(OutgoingMessage reply, uint subtype,
+            string xml, CancellationToken ct)
+        {
             var id = TaskId();
-            var entry = new Writer().Text(1, Mail.Account, 256).Bytes(2, Empty).UInt(3, 0).Text(4, reference.Peer, 256)
-                .UInt(5, 57).Text(6, xml, 256 * 1024).UInt(7, reply.CreatedAt).Text(8, id, 128).UInt(10, 1);
+            var entry = new Writer().Text(1, Mail.Account, 256).Bytes(2, Empty).UInt(3, 0).Text(4, reply.Destination, 256)
+                .UInt(5, subtype).Text(6, xml, 256 * 1024).UInt(7, reply.CreatedAt).Text(8, id, 128).UInt(10, 1);
             if (reply.Source != null) entry.Text(12, reply.Source, 65536);
             entry.Bytes(13, Empty).Bytes(14, Empty).Bytes(15, Empty);
-            var req = new Writer().Bytes(1, transport.CreateBaseRequest()).Child(2, entry)
-                .Bytes(5, Empty).UInt(9, 0).UInt(10, 0).UInt(11, 2);
+            var req = new Writer().Bytes(1, transport.CreateBaseRequest()).Child(2, entry);
+            if (subtype == 57) req.Bytes(5, Empty);
+            req.UInt(9, 0).UInt(10, 0).UInt(11, 2);
             var p = new Proto(await Call(222, "sendappmsg", req.Build(), ct).ConfigureAwait(false));
             p.CheckStatus();
             p.UInt32(5); p.UInt32(7);
             Require(p.UInt(9) != 0 && p.Text(6) == id && (p.Text(3) ?? Mail.Account) == Mail.Account &&
-                (p.Text(4) ?? reference.Peer) == reference.Peer, "引用回执无法确认");
-            return Mail.RecordMedia(new ChatMessage(Mail.Account, reference.Peer, p.UInt(9),
+                (p.Text(4) ?? reply.Destination) == reply.Destination, "卡片回执无法确认");
+            return Mail.RecordMedia(new ChatMessage(Mail.Account, reply.Destination, p.UInt(9),
                 reply.CreatedAt, 49, "<msg>" + xml + "</msg>") { LocalId = reply.ClientId });
         }
 

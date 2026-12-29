@@ -162,6 +162,8 @@ namespace WeChat
             var token = ShowDetail("录制语音", new ScrollViewer { Content = panel });
             voiceMode = true;
             panel.Children.Add(LabelText("发给    " + Display(dest), 18));
+            var reference = replyTo;
+            if (reference != null) panel.Children.Add(LabelText("引用 · " + ShortLabel(reference.Preview), 14, true));
             var time = LabelText("00:00", 46);
             time.HorizontalAlignment = HorizontalAlignment.Center;
             time.Margin = new Thickness(0, 22, 0, 20);
@@ -261,7 +263,8 @@ namespace WeChat
                 try
                 {
                     var bytes = encoded;
-                    await Task.Run(() => client.SendVoiceAsync(dest, bytes, duration, token), token);
+                    await Task.Run(() => client.SendVoiceAsync(dest, bytes, duration, token, replyTo: reference), token);
+                    MediaSent(reference);
                     CloseDetail();
                     SendStatus.Text = "";
                     await Sent();

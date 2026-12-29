@@ -24,10 +24,11 @@ namespace WeChat
             internal Grid Row;
         }
 
-        private static async Task<byte[]> AttachmentBytes(StorageFile file)
+        private static async Task<byte[]> AttachmentBytes(StorageFile file, bool allowLarge = false)
         {
             using (var stream = await file.OpenReadAsync())
             {
+                if (allowLarge) return await PhotoTools.Bytes(stream, CdnChannel.FileLimit);
                 Proto.Require(stream.Size > 0 && stream.Size <= CdnChannel.Limit - 17,
                     "请选择小于 25 MB 的非空文件");
                 return await PhotoTools.Bytes(stream, CdnChannel.Limit - 17);
@@ -155,7 +156,9 @@ namespace WeChat
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             root.RowDefinitions.Add(new RowDefinition());
             root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            var heading = LabelText("发给    " + Display(destination), 18);
+            var reference = replyTo;
+            var heading = LabelText("发给    " + Display(destination) +
+                (reference == null ? "" : "\n引用 · " + ShortLabel(reference.Preview, 20)), 18);
             heading.MaxLines = 2;
             heading.TextTrimming = TextTrimming.CharacterEllipsis;
             root.Children.Add(heading);
@@ -204,7 +207,7 @@ namespace WeChat
                     !submit.IsEnabled ? "请先移除无法读取的图片。" :
                     original.IsChecked == true ? "原图可能包含拍摄位置等信息。" :
                     rows.Any(r => r.Gif) ? "标准图片只保留 GIF 首帧。要保留动画可单独发表情。" : "标准图片将转为 JPEG。";
-                if (submit.IsEnabled) info.Text += "点缩略图放大或排序。";
+                if (submit.IsEnabled) info.Text += (rows.Count >= 3 ? "将成组发送。" : "") + "点缩略图放大或排序。";
             };
             foreach (var file in files)
             {
@@ -264,6 +267,7 @@ namespace WeChat
                 transfer = CancellationTokenSource.CreateLinkedTokenSource(token);
                 var ct = transfer.Token;
                 int done = 0, total = rows.Count;
+                var batch = total >= 3 ? new MediaBatch(total) : null;
                 bool submitted = false;
                 try
                 {
@@ -282,12 +286,13 @@ namespace WeChat
                         });
                         ct.ThrowIfCancellationRequested();
                         submitted = true;
-                        await Task.Run(() => client.SendPictureAsync(destination, photo, cdn, ct, progress), ct);
+                        await Task.Run(() => client.SendPictureAsync(destination, photo, cdn, ct, progress, reference, batch), ct);
                         submitted = false;
                         done++;
                         row.Caption.Text = done + "   " + PhotoTools.SafeName(row.File.Name) + "\n已发送";
                         await Sent();
                     }
+                    MediaSent(reference);
                     CloseDetail();
                     SendStatus.Text = "已发送 " + done + " 张图片";
                 }

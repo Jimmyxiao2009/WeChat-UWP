@@ -124,6 +124,8 @@ namespace WeChat.Core
         }
 
         internal ulong? Optional(int tag) => Find(tag, 0)?.Value;
+        internal bool TagsWithin(int max) => fields.All(f => f.Tag <= max);
+        internal bool HasBytes(int tag) => fields.Any(x => x.Tag == tag && x.Wire == 2);
         internal bool Has(int tag) => fields.Any(x => x.Tag == tag);
         // An oplog contact write must preserve every unrelated field byte for byte.
         internal byte[] ChangeNumbers(Dictionary<int, ulong> changes)
@@ -165,7 +167,32 @@ namespace WeChat.Core
 
         internal ulong UInt(int tag) => Optional(tag) ?? throw new InvalidDataException("Missing integer " + tag);
         internal uint UInt32(int tag) => Narrow(UInt(tag));
-        internal int Int32(int tag) => unchecked((int)UInt(tag));
+        internal int Int32(int tag)
+        {
+            ulong rawValue = UInt(tag);
+            int result = unchecked((int)rawValue);
+            Require(rawValue <= uint.MaxValue || rawValue == unchecked((ulong)(long)result), "Invalid Int32");
+            return result;
+        }
+
+        internal string Limited(int tag, int limit, bool required = false)
+        {
+            var value = MaybeBytes(tag);
+            Require((!required || value?.Length > 0) && (value == null || value.Length <= limit), "字段为空或过长");
+            if (value == null) return null;
+            var decoded = Utf8.GetString(value);
+            Require(!decoded.Contains("\0"), "字段包含空字符");
+            return decoded;
+        }
+
+        internal IEnumerable<Proto> Children(int tag, int limit)
+        {
+            foreach (var bytes in Items(tag))
+            {
+                Require(--limit >= 0, "条目过多");
+                yield return new Proto(bytes);
+            }
+        }
         internal byte[] MaybeBytes(int tag)
         {
             var f = Find(tag, 2);
@@ -218,6 +245,20 @@ namespace WeChat.Core
                 value >>= 7;
                 stream.WriteByte(value == 0 ? b : (byte)(b | 128));
             } while (value != 0);
+        }
+
+        internal Writer ZeroDouble(int tag)
+        {
+            Varint(((ulong)tag << 3) | 1);
+            for (int i = 0; i < 8; i++) stream.WriteByte(0);
+            return this;
+        }
+
+        internal Writer Packed(int tag, IEnumerable<uint> values)
+        {
+            var packed = new Writer();
+            foreach (var value in values) packed.Varint(value);
+            return Bytes(tag, packed.Build());
         }
 
         internal Writer UInt(int tag, ulong value)

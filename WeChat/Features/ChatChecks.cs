@@ -53,6 +53,16 @@ namespace WeChat
             return "structure";
         }
 
+        private static async Task CheckRead(List<string> results, string name, Func<Task> read, CancellationToken ct)
+        {
+            try
+            {
+                await Task.Run(read, ct);
+                results.Add(name + "=ok");
+            }
+            catch (Exception ex) { results.Add(name + "=" + MomentFailure(ex)); }
+        }
+
         private static async Task CheckBackgroundRead(Mailbox mail, CancellationToken token)
         {
             using (var snapshot = new Session())
@@ -102,6 +112,12 @@ namespace WeChat
                     // An in-flight refresh may have counted its last page and still
                     // be saving it. Start this check at a fresh request boundary.
                     for (int i = 0; i < 250 && syncing; i++) await Task.Delay(200, ct);
+                    try
+                    {
+                        var heartbeat = await Task.Run(() => account.HeartbeatAsync((uint)DateTimeOffset.UtcNow.ToUnixTimeSeconds(), ct), ct);
+                        results.Add("heartbeat=" + (heartbeat.NextInterval > 0 ? "ok" : "unconfirmed"));
+                    }
+                    catch (Exception ex) { results.Add("heartbeat=" + CheckFailure(ex)); }
                     int previous = syncSuccesses;
                     if (!syncing) Refresh();
                     for (int i = 0; i < 250 && syncing && previous == syncSuccesses; i++) await Task.Delay(200, ct);
@@ -129,6 +145,15 @@ namespace WeChat
                     catch (Exception ex) { results.Add("silk=" + CheckFailure(ex)); }
                     // Only an explicit developer check reads the timeline. Do
                     // not export text, names, media URLs, IDs or timestamps.
+                    if (report)
+                    {
+                        await CheckRead(results, "favorite-space", () => account.FavoriteSpaceAsync(ct), ct);
+                        await CheckRead(results, "reminders", () => account.RemindersAsync(ct), ct);
+                        await CheckRead(results, "status-icons", () => account.StatusIconsAsync(ct), ct);
+                        await CheckRead(results, "status-history", () => account.StatusHistoryAsync(ct), ct);
+                        if (includeMoments)
+                            await CheckRead(results, "moment-pins", () => account.PinnedPostsAsync(box.Account, ct), ct);
+                    }
                     if (report && includeMoments)
                     {
                         string stage = "timeline";
@@ -167,7 +192,7 @@ namespace WeChat
                     results.Add("archive=" + (archive == null ? "off" :
                         HistoryVault.Exists && !archive.SaveFailed ? "ok" : "failed"));
                     ct.ThrowIfCancellationRequested();
-                    ChatCheck.Text = "消息同步 " + (previous != syncSuccesses ? "正常" : "待确认") + "  ·  个人资料 " +
+                    ChatCheck.Text = "心跳 " + (results.Contains("heartbeat=ok") ? "正常" : "待确认") + "  ·  消息同步 " + (previous != syncSuccesses ? "正常" : "待确认") + "  ·  个人资料 " +
                         (results.Contains("profile=ok") ? "正常" : "待确认") + "\n媒体授权 " +
                         (results.Any(x => x.StartsWith("media-ticket=ok")) ? "正常" : "待确认") + "  ·  语音编解码 " +
                         (results.Contains("silk=ok") ? "正常" : "待确认") + "\n已同步 " + syncSuccesses + " 批，" +

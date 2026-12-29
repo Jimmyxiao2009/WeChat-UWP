@@ -60,7 +60,7 @@ namespace WeChat.Core
 
         internal ChatMessage(Proto p, string own)
         {
-            p.Int32(1);
+            LocalId = unchecked((uint)p.Int32(1));
             var from = Proto.Identity(p.SkString(2));
             var to = Proto.Identity(p.SkString(3));
             Type = p.Int32(4);
@@ -111,6 +111,7 @@ namespace WeChat.Core
 
         private void Project()
         {
+            if (Type == 37 || Type == 65) { Preview = "[好友验证] 请到通讯录的「新的朋友」查看"; return; }
             if (Type == 1 || Type == 10000) { Preview = Body; return; }
             if (Type == 49)
             {

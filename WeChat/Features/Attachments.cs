@@ -46,7 +46,7 @@ namespace WeChat
                 else file = await picker.PickSingleFileAsync();
                 if (file == null || token.IsCancellationRequested || destination != peer) return;
                 SendStatus.Text = picture ? "正在处理图片…" : "正在读取文件…";
-                byte[] payload = await AttachmentBytes(file);
+                byte[] payload = await AttachmentBytes(file, !picture);
                 var photo = picture ? await Task.Run(() => PhotoTools.Prepare(payload), token) : null;
                 token.ThrowIfCancellationRequested();
                 if (destination != peer || Modal) return;
@@ -102,6 +102,10 @@ namespace WeChat
                 new ScrollViewer { Content = panel }, back);
             SendStatus.Text = "";
             panel.Children.Add(LabelText("发给    " + Display(destination), 19));
+            if (!sticker && photo == null && payload.Length > CdnChannel.Limit - 17)
+                panel.Children.Add(LabelText("大文件会先向对方发送上传占位。中断后请先核实会话状态。", 14, true));
+            var reference = sticker || photo != null ? replyTo : null;
+            if (reference != null) panel.Children.Add(LabelText("引用 · " + ShortLabel(reference.Preview), 14, true));
             var original = new CheckBox { Content = "发送原图  " + MessageCard.FileSize(payload.Length) };
             if (sticker)
             {
@@ -189,7 +193,7 @@ namespace WeChat
                 {
                     if (sticker)
                     {
-                        var sent = await Task.Run(() => client.SendStickerAsync(destination, payload, stickerPoster, ct, progress, librarySticker), ct);
+                        var sent = await Task.Run(() => client.SendStickerAsync(destination, payload, stickerPoster, ct, progress, librarySticker, reference), ct);
                         if (!wxgf && sent.InlineData != payload) CachePreview(sent, payload, true);
                     }
                     else if (photo == null)
@@ -197,8 +201,9 @@ namespace WeChat
                     else
                     {
                         photo.Original = original.IsChecked == true ? payload : null;
-                        await Task.Run(() => client.SendPictureAsync(destination, photo, cdn, ct, progress), ct);
+                        await Task.Run(() => client.SendPictureAsync(destination, photo, cdn, ct, progress, reference), ct);
                     }
+                    MediaSent(reference);
                     CloseDetail();
                     SendStatus.Text = "";
                     await Sent();

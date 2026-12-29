@@ -23,7 +23,7 @@ namespace WeChat.Core
                 first.AbsolutePath == second.AbsolutePath;
         }
 
-        internal MomentMedia(XElement node)
+        internal MomentMedia(XElement node, bool channel = false)
         {
             id = (string)node.Element("id");
             Video = (string)node.Element("type") == "6";
@@ -35,6 +35,11 @@ namespace WeChat.Core
             Thumbnail = MomentSource.Read(node.Element("thumb"), false, key);
             if (Video || (string)node.Element("type") == "2")
                 Full = MomentSource.Read(node.Element("url"), Video, key);
+            if (channel)
+            {
+                Require(Full != null && Full.Video && Full.Address.Host == "finder.video.qq.com", "视频地址无效");
+                Full.Channel = true;
+            }
             if (!Video && Thumbnail == null) Thumbnail = Full;
         }
     }
@@ -44,6 +49,7 @@ namespace WeChat.Core
         internal readonly Uri Address;
         internal readonly bool Video;
         private readonly ulong key;
+        internal bool Channel;
         private MomentSource(Uri address, bool video, ulong key)
         {
             Address = address; Video = video; this.key = key;
@@ -84,10 +90,13 @@ namespace WeChat.Core
 
         internal void Decode(byte[] bytes, bool whole, int prefix)
         {
-            int count = whole ? bytes.Length : Video ? Math.Min(prefix, bytes.Length) : 0;
+            int count = Channel ? Math.Min(131072, bytes.Length) : whole ? bytes.Length : Video ? Math.Min(prefix, bytes.Length) : 0;
             if (count <= 0) return;
             Require(key != 0, "动态缺少媒体信息");
             MomentStream.Apply(bytes, count, key);
+            if (Channel)
+                Require(bytes.Length >= 12 && new[] { "ftyp", "moov", "mdat", "free", "skip", "wide", "pnot", "uuid" }
+                    .Contains(Utf8.GetString(bytes, 4, 4)), "视频格式不支持");
         }
     }
 

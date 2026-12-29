@@ -1,32 +1,26 @@
-## WeChat for UWP 1.0.0.6 · Preview 6
+## WeChat for UWP 1.0.0.7 · Preview 7
 
 Windows 10 Mobile 选 **ARM**，Windows 电脑选 **x86**。最低系统目标为 10.0.10240.0。
 
 | 设备 | 首次安装，含依赖和证书 | 已有依赖和证书，直接升级 |
 | --- | --- | --- |
-| 手机 | [ARM 完整包](https://github.com/Jimmyxiao2009/WeChat-UWP/releases/download/v1.0.0-preview.6/WeChat-for-UWP-1.0.0.6-ARM.zip) | [ARM APPX](https://github.com/Jimmyxiao2009/WeChat-UWP/releases/download/v1.0.0-preview.6/WeChat-for-UWP-1.0.0.6-ARM.appx) |
-| 电脑 | [x86 完整包](https://github.com/Jimmyxiao2009/WeChat-UWP/releases/download/v1.0.0-preview.6/WeChat-for-UWP-1.0.0.6-x86.zip) | [x86 APPX](https://github.com/Jimmyxiao2009/WeChat-UWP/releases/download/v1.0.0-preview.6/WeChat-for-UWP-1.0.0.6-x86.appx) |
+| 手机 | [ARM 完整包](https://github.com/Jimmyxiao2009/WeChat-UWP/releases/download/v1.0.0-preview.7/WeChat-for-UWP-1.0.0.7-ARM.zip) | [ARM APPX](https://github.com/Jimmyxiao2009/WeChat-UWP/releases/download/v1.0.0-preview.7/WeChat-for-UWP-1.0.0.7-ARM.appx) |
+| 电脑 | [x86 完整包](https://github.com/Jimmyxiao2009/WeChat-UWP/releases/download/v1.0.0-preview.7/WeChat-for-UWP-1.0.0.7-x86.zip) | [x86 APPX](https://github.com/Jimmyxiao2009/WeChat-UWP/releases/download/v1.0.0-preview.7/WeChat-for-UWP-1.0.0.7-x86.appx) |
 
-应用显示名改为 **WeChat for UWP**，沿用 WeChat.Dev 包标识、手机产品 ID 和签名。请先处理未发送草稿，保留旧版直接升级。安装前核对 SHA256SUMS.txt 和 [安装说明](https://github.com/Jimmyxiao2009/WeChat-UWP/blob/v1.0.0-preview.6/INSTALL.md) 中的证书指纹。
+首次安装用 ZIP，证书和依赖已安装时可用同架构 APPX 升级。保留原有 WeChat.Dev 包身份和签名，请勿先卸载。升级会关闭应用，请先处理未发送的草稿。核对 SHA256SUMS.txt 和 [安装说明](https://github.com/Jimmyxiao2009/WeChat-UWP/blob/v1.0.0-preview.7/INSTALL.md) 中的证书指纹。
 
-### 后台同步、通知和动态磁贴
+### 新增入口
 
-- 打开“我 → 通知与后台同步”，可分别开关通知、动态磁贴和后台同步。**后台同步默认关闭**。保存本机登录后开启并允许系统后台运行，等待首次同步完成。可在同一页查看最近一次后台运行结果。
-- 任务按 15 分钟周期和恢复联网两种条件注册。系统根据网络、权限和电量安排唤起。每次最多同步三页，使用本机加密存储，回到前台后合并。需要即时同步时请保持应用在前台。
-- 将应用固定到开始屏幕即可查看未读汇总和角标。通知点开进入会话列表。通知和磁贴只显示汇总数字，免打扰、黑名单和折叠会话不计入提醒。初次导入历史中途重启时，后续历史页保持静默。
+- **聊天** · 长按消息可按类型翻译、转写、拍一拍、设置提醒、收藏、置顶群消息或批量撤回。翻译和转写会把对应内容提交给微信服务。网页可转为链接卡片。
+- **媒体** · 加号菜单支持多选原生 MP4。三张图片或三个视频起附带分组标识。图片、视频、表情和语音可带引用。文件发送上限 64 MiB，接收仍限 25 MiB。网络中断时请先核对占位和最后一条已发消息。
+- **通讯录** · 搜索并申请好友、接受申请、删除好友、查看二维码。同步群聊或建群，在详情里管理成员、群名、群昵称、公告和置顶消息。
+- **发现与我** · 文字朋友圈、置顶和互动通知，个人状态、头像和资料编辑、收藏与提醒管理。文字动态和状态默认仅自己可见。
+- **服务与同步** · 部分公众号菜单、服务通知设置查询、小程序资料和部分视频号卡片。可手动同步已读状态、ClawBot 消息和输入状态联系人。
 
-### 在线表情和聊天
+### 验证与限制
 
-- 点输入栏旁的笑脸按钮，打开“我的表情”“合集”或“商店”。支持同步自定义表情、添加或移除、排序、上传本地表情、浏览及管理可用的免费合集。整套下载只在本次使用中临时保留。管理操作会修改微信账号，请先核对确认框。
-- 表情可先预览和确认接收会话。部分 WXGF 表情只有静态预览，无法验证原图时不能发送。暂不支持购买付费包或完整播放 WXGF 动画。
-- 调整聊天输入栏和各个搜索框的文字对齐。查看详情、窗口失焦或翻阅历史时不自动标为已读。朋友圈中不支持互动的动态隐藏赞和评论按钮，详情不可用时停止提交。
+对照固定版本的 [116 项接口清单](https://github.com/Jimmyxiao2009/WeChat-UWP/blob/v1.0.0-preview.7/docs/API-coverage.md)，88 项已接，26 项支持部分场景，2 项转账操作只有底层实现。清单统计代码调用情况，真实服务可能拒绝部分请求。
 
-### 验证和限制
+核心测试通过 1,089 项检查，x86 独立 UWP 的 Debug 和 .NET Native Release 均通过 1,123 项检查。覆盖 320 像素宽布局、模拟收发、错误回执、独立后台任务与本地通知。在 x86 开发机原地升级后验证了登录恢复、消息与联系人同步、收藏空间、提醒列表、状态、朋友圈置顶与详情、在线表情及后台只读同步。尚未在 Windows 10 Mobile 10240 ARM 真机安装。账号写入使用模拟服务测试。暂不支持完整历史恢复、带图动态发布、小程序运行或实时通话。
 
-在云电脑上验证登录恢复、消息与联系人同步、个人资料、媒体授权、SILK 编解码、本机历史、朋友圈首页和单条详情。还验证了自定义表情列表、元数据与原图，以及合集列表、商店、详情、中文说明、缩略图与原图。使用真实账号对后台同步进行只读检查，未开启该账号的后台权限。
-
-核心测试通过 858 项检查，独立 x86 UWP 的 Debug 和 .NET Native Release 均通过 892 项检查。使用合成数据验证了 320 像素宽的小屏布局、独立进程接收增量、加密保存、前台合并、通知中心写入与清除、磁贴和角标更新。应用退出后在 Windows 上实测了系统定时唤起。联网恢复触发器已验证注册，实际断网重连仍待测试。
-
-尚未在 Windows 10 Mobile 10240 的 ARM 真机安装。发送消息、表情管理和朋友圈等写入使用模拟服务端验证。原生视频发送、语音转文字、群管理、发布朋友圈和实时通话等仍未接入。详见 [API 接入清单](https://github.com/Jimmyxiao2009/WeChat-UWP/blob/v1.0.0-preview.6/docs/API-coverage.md)。
-
-非官方预发布版，仅供可信网络中的测试设备使用。扫码确认时可能显示 Linux 设备。默认在当前 Windows 用户下加密保存登录和近期记录，扫码前可关闭。历史记录与媒体的可用范围由微信服务端决定。
+**资金功能仅用模拟数据测试。** 普通红包需手动查询和逐笔确认，确认拆开会尝试实际领取。公开包没有转账签名能力。请用官方微信处理转账并核实账单，结果不确定时请勿重复操作。

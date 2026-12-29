@@ -124,6 +124,7 @@ namespace WeChat.Core
     public sealed class MomentsPage
     {
         public IReadOnlyList<Moment> Posts { get; }
+        internal IReadOnlyList<Moment> Pinned { get; }
         public ulong Oldest { get; }
         public int Skipped { get; }
         internal byte[] Session { get; }
@@ -184,6 +185,8 @@ namespace WeChat.Core
                 catch (Exception e) when (e is System.IO.InvalidDataException ||
                     e is System.Xml.XmlException || e is System.Text.DecoderFallbackException || e is UriFormatException) { Skipped++; }
             }
+            Pinned = album == null || previous != null || limited ? new Moment[0] :
+                AccountClient.ReadPinned(reply, 19, album, owner).ToArray();
             Posts = posts.AsReadOnly();
             More = NextId != 0 && (code == 0 || code == 2002);
         }

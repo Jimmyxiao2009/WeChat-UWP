@@ -16,7 +16,7 @@ namespace WeChat.Core
         // Requires the server's strong message ID and a correlated receipt before
         // the local echo is displayed. Never replay a partially uploaded message.
         public async Task<ChatMessage> SendVoiceAsync(string peer, byte[] silk, int milliseconds,
-            CancellationToken token, IProgress<int> progress = null)
+            CancellationToken token, IProgress<int> progress = null, ChatMessage replyTo = null)
         {
             Identity(peer, 256);
             Require(silk != null && silk.Length >= 12 && silk.Length <= 456010 && silk[0] == 2 &&
@@ -38,7 +38,9 @@ namespace WeChat.Core
                     .Bytes(10, transport.CreateBaseRequest()).UInt(11, 0).UInt(13, 4)
                     .UInt(15, 0).UInt(16, 0).UInt(17, created);
                 if (offset == 0) req.Buffer(18, Utf8.GetBytes(id));
-                var reply = new Proto(await Call(127, "uploadvoice", req.Bytes(21, Empty).Build(), token).ConfigureAwait(false));
+                req.Bytes(21, Empty);
+                MediaOptions(req, 24, peer, replyTo);
+                var reply = new Proto(await Call(127, "uploadvoice", req.Build(), token).ConfigureAwait(false));
                 int status = reply.Child(10).Int32(1);
                 if (status != 0) throw new ServiceException(status);
                 var shortEcho = Narrow(reply.Optional(7) ?? 0);

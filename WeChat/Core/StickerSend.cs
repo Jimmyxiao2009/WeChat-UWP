@@ -23,7 +23,7 @@ namespace WeChat.Core
         // One empty probe and only the requested continuations. A failure can
         // mean the send already committed, so don't retry an ambiguous request.
         internal async Task<ChatMessage> SendStickerAsync(string peer, byte[] bytes, byte[] poster, CancellationToken ct,
-            IProgress<int> progress = null, bool verifiedOnline = false)
+            IProgress<int> progress = null, bool verifiedOnline = false, ChatMessage reply = null)
         {
             ct.ThrowIfCancellationRequested();
             Identity(peer, 256);
@@ -43,6 +43,7 @@ namespace WeChat.Core
                 var item = new Writer().Text(1, id, 32).UInt(2, (uint)offset).UInt(3, (uint)bytes.Length)
                     .Buffer(4, part).UInt(5, (uint)format).Text(6, peer, 256)
                     .Text(7, "<gameext type=\"0\" content=\"0\" ></gameext>", 128).Text(9, tag, 128);
+                MediaOptions(item, 16, peer, reply);
                 var req = new Writer().Bytes(1, transport.CreateBaseRequest()).UInt(2, 1).Child(3, item);
                 var response = new Proto(await Call(175, "sendemoji", req.Build(), ct).ConfigureAwait(false));
                 response.CheckStatus();

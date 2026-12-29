@@ -3,7 +3,7 @@
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
          xmlns:mp="http://schemas.microsoft.com/appx/2014/phone/manifest"
          IgnorableNamespaces="uap mp">
-  <Identity Name="WeChat.Dev" Publisher="CN=WeChatDev" Version="1.0.0.6" />
+  <Identity Name="WeChat.Dev" Publisher="CN=WeChatDev" Version="1.0.0.7" />
   <mp:PhoneIdentity PhoneProductId="e2fa74d6-d762-4b06-a90f-c6638cf995a9"
                     PhonePublisherId="00000000-0000-0000-0000-000000000000" />
   <Properties>

@@ -53,6 +53,7 @@ namespace WeChat
         {
             var menu = new MenuFlyout();
             MenuItem(menu, "图片", () => PickAttachment(true));
+            MenuItem(menu, "视频", PickVideos);
             MenuItem(menu, "文件", () => PickAttachment(false));
             MenuItem(menu, "表情", Emoji);
             if (client.CanShareCard(peer)) MenuItem(menu, "名片", ChooseCard);
@@ -209,6 +210,7 @@ namespace WeChat
         {
             if (sending || Modal || !client.Mail.Available(message)) return;
             var menu = new MenuFlyout();
+            if (message.Type == 37 || message.Type == 65) MenuItem(menu, "新的朋友", NewPeople);
             if (message.Card != null) MenuItem(menu, "打开", () => OpenCard(message));
             if (message.IsSticker && MediaRef.Hex32(message.Card?.Primary?.Md5))
                 MenuItem(menu, "添加到表情", () => SaveReceivedSticker(message));
@@ -222,6 +224,15 @@ namespace WeChat
                 MenuItem(menu, "另存为", () => DownloadMedia(message, true, message.Card.Original?.Valid == true));
             if (!message.Outgoing && ChatMessage.Group(message.Peer))
                 MenuItem(menu, "@ 这位群成员", () => AddMention(message.Sender, client.Mail.SenderName(message)));
+            if (message.Type == 1 || message.Type == 3 && message.Card?.Primary?.Valid == true)
+                MenuItem(menu, "收藏", () => FavoriteComposer(message));
+            if (message.Type == 1) MenuItem(menu, "翻译", () => Translation(message));
+            if (message.Type == 34) MenuItem(menu, "转文字", () => Transcription(message));
+            if (message.Type != 10000) MenuItem(menu, "提醒我", () => ScheduleReminder(message));
+            if (AccountClient.IsRoom(message.Peer) && message.Type > 0 && message.Type < 10000)
+                MenuItem(menu, "置顶群消息", () => PinGroupMessage(message));
+            if (client.CanPat(message)) MenuItem(menu, "拍一拍", () => Pat(message));
+            if (client.CanRecall(message)) MenuItem(menu, "批量撤回", () => RecallSelection(message));
             if (client.CanRecall(message)) MenuItem(menu, "撤回", () => RecallMessage(message));
             menu.ShowAt(element);
         }
@@ -288,12 +299,16 @@ namespace WeChat
                     string text = message.Type == 1 ? message.Body : message.Card?.Link?.AbsoluteUri;
                     if (message.Type == 3 || message.IsSticker || message.Subtype == 6) text = null;
                     var summary = MessageCard.Clean(text ?? message.Preview, 180) ?? message.Preview;
+                    if (text != null && message.Type != 1)
+                        summary = (message.Card.Title ?? "链接") + "\n" + text;
                     if (!await Confirm("转发给“" + row.Name + "”", summary, "发送") || token.IsCancellationRequested) return;
                     if (!box.Available(message)) return;
                     CloseDetail();
                     var ct = lifetime.Token;
                     SendStatus.Text = "正在转发…";
-                    if (text != null)
+                    if (text != null && message.Type != 1)
+                        await Task.Run(() => client.ShareAsync(PlainText(row.Id, text), message.Card.Title, null, ct));
+                    else if (text != null)
                     {
                         var response = await Task.Run(() => client.SendAsync(PlainText(row.Id, text), ct));
                         Proto.Require(response.Accepted, "未收到转发回执");

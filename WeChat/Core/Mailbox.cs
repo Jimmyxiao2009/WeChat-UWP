@@ -324,7 +324,7 @@ namespace WeChat.Core
                             }
                             switch (type)
                             {
-                                case 1: case 3: case 34: case 42: case 43: case 47: case 48:
+                                case 1: case 3: case 34: case 37: case 65: case 42: case 43: case 47: case 48:
                                 case 49: case 50: case 64: case 66: case 67: case 10000: case 10002: break;
                                 default: deferred.Add(cmd); continue;
                             }

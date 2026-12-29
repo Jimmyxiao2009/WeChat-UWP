@@ -43,7 +43,7 @@ namespace WeChat.Core
         internal const int StickerLimit = 16 * 1024 * 1024;
         internal bool HasSticker => (StickerSource != null || EncryptedSticker != null) &&
             Size <= StickerLimit && MediaRef.Hex32(Primary?.Md5) || ExternalSticker != null;
-        internal string AppId, AttachId;
+        internal string AppId, AttachId, MiniId;
         internal uint SdkVersion;
         internal string Caption => "[" + Kind + "]" + (string.IsNullOrEmpty(Title) ? "" : " " + Title);
 
@@ -246,6 +246,7 @@ namespace WeChat.Core
                 case 24: Kind = "笔记"; Transcript = History(app.Element("recorditem")); break;
                 case 33: case 36: case 44: case 46:
                     Kind = "小程序";
+                    MiniId = First(Value(app.Element("weappinfo"), "appid"), AppId);
                     Detail = Clean(First(Value(app.Element("weappinfo"), "nickname"), Value(app, "sourcedisplayname"), Detail));
                     break;
                 case 40:
@@ -272,7 +273,7 @@ namespace WeChat.Core
                 case 62: Kind = "拍一拍"; break;
                 case 2000: case 2001: case 2002:
                     Kind = type == 2000 ? "转账" : "红包";
-                    Detail = "请在官方微信中查看";
+                    Detail = type == 2001 ? "仅支持普通红包，其他类型请在官方微信中查看" : "请在官方微信中查看";
                     break;
                 default: Kind = firstItem != null ? "图文" : "应用消息"; break;
             }

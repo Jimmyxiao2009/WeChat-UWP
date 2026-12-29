@@ -15,6 +15,14 @@ namespace WeChat.Core
         Task<byte[]> ExchangeAsync(int operation, string path, byte[] request, CancellationToken cancellation);
     }
 
+    // Short-lived wire evidence for the exact decode. Never persisted in Mailbox.
+    internal sealed class MetadataReply<T>
+    {
+        internal readonly byte[] Raw;
+        internal readonly T Value;
+        internal MetadataReply(byte[] raw, T value) { Raw = raw; Value = value; }
+    }
+
     public sealed class Heartbeat
     {
         public uint NextInterval { get; }
@@ -45,10 +53,20 @@ namespace WeChat.Core
         {
             token.ThrowIfCancellationRequested();
             if (transport.Account != Mail.Account) throw new InvalidOperationException("Account changed");
-            var reply = await transport.ExchangeAsync(operation, "/cgi-bin/micromsg-bin/" + name, payload, token)
+            var path = name.StartsWith("/cgi-bin/", StringComparison.Ordinal) ? name : "/cgi-bin/micromsg-bin/" + name;
+            var reply = await transport.ExchangeAsync(operation, path, payload, token)
                 .ConfigureAwait(false);
             if (transport.Account != Mail.Account) throw new InvalidOperationException("Account changed during exchange");
             return reply;
+        }
+
+        private Writer Request() => new Writer().Bytes(1, transport.CreateBaseRequest());
+
+        private async Task<Proto> Exchange(int operation, string name, Writer request, CancellationToken ct)
+        {
+            var response = new Proto(await Call(operation, name, request.Build(), ct).ConfigureAwait(false));
+            response.CheckStatus();
+            return response;
         }
 
         public async Task<SyncPage> SyncAsync(uint scene = 6, bool live = true,
@@ -110,6 +128,8 @@ namespace WeChat.Core
             ChatMessage through = null, CancellationToken token = default(CancellationToken))
         {
             var request = ReadControl.Encode(transport.CreateBaseRequest(), Mail.Account, peer, clientId, unread, through);
+            if (peer.EndsWith("@weclaw", StringComparison.Ordinal))
+                return await BotReadAsync(peer, clientId, unread, request, token).ConfigureAwait(false);
             var reply = await Call(251, "statusnotify", request, token).ConfigureAwait(false);
             var status = new Proto(reply).Child(1).UInt(1);
             int code = unchecked((int)status);
@@ -140,20 +160,21 @@ namespace WeChat.Core
         public async Task<ContactPage> ContactPageAsync(uint contactSequence = 0, uint roomSequence = 0,
             CancellationToken token = default(CancellationToken))
         {
+            return (await ContactPageReceiptAsync(contactSequence, roomSequence, token).ConfigureAwait(false)).Value;
+        }
+
+        internal async Task<MetadataReply<ContactPage>> ContactPageReceiptAsync(uint contactSequence, uint roomSequence,
+            CancellationToken token)
+        {
             var request = new Writer().Text(1, Mail.Account, 256).UInt(2, contactSequence).UInt(3, roomSequence);
             var raw = await Call(851, "initcontact", request.Build(), token).ConfigureAwait(false);
-            return new ContactPage(raw, contactSequence, roomSequence);
+            return new MetadataReply<ContactPage>(raw, new ContactPage(raw, contactSequence, roomSequence));
         }
 
         public async Task<ContactLookup> ContactsAsync(string[] ids, CancellationToken token = default(CancellationToken))
         {
-            if (ids == null || ids.Length < 1 || ids.Length > 2 || ids.Distinct().Count() != ids.Length)
-                throw new ArgumentException("Expected one or two distinct IDs");
-            var requested = (string[])ids.Clone();
-            var request = new Writer().Bytes(1, transport.CreateBaseRequest()).UInt(2, (ulong)requested.Length);
-            foreach (var id in requested) request.Child(3, new Writer().Text(1, Proto.Identity(id, 256), 256));
-            var data = request.UInt(4, 0).UInt(6, 0).Build();
-            var result = new ContactLookup(await Call(182, "getcontact", data, token).ConfigureAwait(false), requested);
+            var requested = ids == null ? null : (string[])ids.Clone();
+            var result = (await ContactsReceiptAsync(requested, token).ConfigureAwait(false)).Value;
             token.ThrowIfCancellationRequested();
             foreach (var contact in result.Contacts)
                 if (result.Results.Count == 0 || result.Results[Array.IndexOf(requested, contact.Id)] == 0)
@@ -161,18 +182,47 @@ namespace WeChat.Core
             return result;
         }
 
+        internal async Task<MetadataReply<ContactLookup>> ContactsReceiptAsync(string[] ids, CancellationToken token)
+        {
+            var requested = ids == null ? null : (string[])ids.Clone();
+            var raw = await ContactsRawAsync(requested, token).ConfigureAwait(false);
+            return new MetadataReply<ContactLookup>(raw, new ContactLookup(raw, requested));
+        }
+
+        internal Task<byte[]> ContactsRawAsync(string[] ids, CancellationToken token)
+        {
+            if (ids == null || ids.Length < 1 || ids.Length > 2 || ids.Distinct().Count() != ids.Length)
+                throw new ArgumentException("Expected one or two distinct IDs");
+            var requested = (string[])ids.Clone();
+            var request = new Writer().Bytes(1, transport.CreateBaseRequest()).UInt(2, (ulong)requested.Length);
+            foreach (var id in requested) request.Child(3, new Writer().Text(1, Proto.Identity(id, 256), 256));
+            var data = request.UInt(4, 0).UInt(6, 0).Build();
+            return Call(182, "getcontact", data, token);
+        }
+
         public async Task<RoomRoster> RoomAsync(string id, RoomRoster previous = null,
             CancellationToken token = default(CancellationToken))
         {
-            if (!Proto.Identity(id, 256).EndsWith("@chatroom", StringComparison.Ordinal) ||
-                (previous != null && previous.Id != id)) throw new ArgumentException("Invalid room");
-            var request = new Writer().Bytes(1, transport.CreateBaseRequest())
-                .Text(2, id, 256).UInt(3, previous?.Version ?? 0);
-            var raw = await Call(551, "getchatroommemberdetail", request.Build(), token).ConfigureAwait(false);
-            var room = new RoomRoster(id, raw, previous);
+            var room = (await RoomReceiptAsync(id, previous, token).ConfigureAwait(false)).Value;
             token.ThrowIfCancellationRequested();
             if (previous == null) Mail.CacheRoom(room);
             return room;
+        }
+
+        internal async Task<MetadataReply<RoomRoster>> RoomReceiptAsync(string id, RoomRoster previous,
+            CancellationToken token)
+        {
+            if (previous != null && previous.Id != id) throw new ArgumentException("Invalid room");
+            var raw = await RoomRawAsync(id, previous?.Version ?? 0, token).ConfigureAwait(false);
+            return new MetadataReply<RoomRoster>(raw, new RoomRoster(id, raw, previous));
+        }
+
+        internal Task<byte[]> RoomRawAsync(string id, uint version, CancellationToken token)
+        {
+            if (!Proto.Identity(id, 256).EndsWith("@chatroom", StringComparison.Ordinal)) throw new ArgumentException("Invalid room");
+            var request = new Writer().Bytes(1, transport.CreateBaseRequest())
+                .Text(2, id, 256).UInt(3, version);
+            return Call(551, "getchatroommemberdetail", request.Build(), token);
         }
     }
 }

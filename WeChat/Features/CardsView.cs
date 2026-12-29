@@ -150,6 +150,23 @@ namespace WeChat
                 content.Children.Add(CommandButton("查看名片资料", () => ShowProfile(card.ContactId, null,
                     () => CardDetails(item, card)), true));
             var info = LabelText("", 14, true);
+            if (!item.Outgoing && item.Peer == peer && (item.Subtype == 2001 || item.Subtype == 2000 && client.SupportsTransfers))
+                content.Children.Add(CommandButton(item.Subtype == 2001 ? "查询红包状态" : "查询转账状态",
+                    () => PaymentInfo(item, false)));
+            if (item.Subtype == 51) content.Children.Add(CommandButton("播放视频号", () =>
+            {
+                var view = new OperationView(this, "视频号", () => CardDetails(item, card), item);
+                view.Load(ct => client.ChannelVideoAsync(item, ct), video =>
+                {
+                    view.Note("支持 25 MB 以内的单条视频");
+                    view.Button("播放", () => OpenPostMedia(video), true);
+                    OpenPostMedia(video);
+                });
+            }));
+            if (AccountClient.IsMiniId(card.MiniId))
+                content.Children.Add(CommandButton("查询小程序资料", () => MiniDetails(item)));
+            if (AccountClient.ArticleLink(card.Link))
+                content.Children.Add(CommandButton("检查公众号文章链接", () => ArticleDetails(item)));
             if (card.Link != null && item.Type != 47)
             {
                 var address = LabelText(card.Link.AbsoluteUri, 13, true);

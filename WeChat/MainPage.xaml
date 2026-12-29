@@ -167,10 +167,16 @@
                 </PivotItem>
                 <PivotItem Header="通讯录" Margin="0">
                     <Grid>
-                        <ListView x:Name="AddressBook" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Row_Click"
+                        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition/></Grid.RowDefinitions>
+                        <Grid Background="White">
+                            <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition/></Grid.ColumnDefinitions>
+                            <Button Content="新的朋友" Click="NewPeople_Click" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch"/>
+                            <Button Grid.Column="1" Content="群聊" Click="Groups_Click" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch"/>
+                        </Grid>
+                        <ListView Grid.Row="1" x:Name="AddressBook" SelectionMode="None" IsItemClickEnabled="True" ItemClick="Row_Click"
                                   ContainerContentChanging="AddressBook_Changing"
                                   ItemContainerStyle="{StaticResource ThreadItem}" ItemTemplate="{StaticResource Thread}"/>
-                        <TextBlock x:Name="NoPeople" Foreground="#536962" Text="这个分类暂无联系人"
+                        <TextBlock Grid.Row="1" x:Name="NoPeople" Foreground="#536962" Text="这个分类暂无联系人"
                                    HorizontalAlignment="Center" VerticalAlignment="Center" IsHitTestVisible="False"/>
                     </Grid>
                 </PivotItem>
@@ -182,6 +188,8 @@
                                 <TextBlock Text="朋友圈" FontSize="18"/>
                             </StackPanel>
                         </Button>
+                        <Button Content="发表文字朋友圈" Click="WriteMoment_Click" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,0"/>
+                        <Button Content="朋友圈消息" Click="MomentUpdates_Click" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,0"/>
                     </StackPanel>
                 </PivotItem>
                 <PivotItem Header="我" Margin="0">
@@ -200,6 +208,10 @@
                             </Grid>
                             <Button Content="个人资料" Click="Self_Click" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,0"/>
                             <Button Content="星标朋友" Click="Starred_Click" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,0"/>
+                            <Button Content="消息提醒" Click="Reminders_Click" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,0"/>
+                            <Button Content="收藏" Click="Favorites_Click" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,0"/>
+                            <Button Content="我的状态" Click="Status_Click" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,0"/>
+                            <Button Content="其他同步选项" Click="OtherSync_Click" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,0"/>
                             <Button Content="通知与后台同步" Click="Notifications_Click" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,0"/>
                             <Button Content="通讯录黑名单" Click="Blocked_Click" Style="{StaticResource Quiet}" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left" Padding="16,0"/>
                             <StackPanel Background="White" Padding="16,12" Margin="0,6,0,0">
